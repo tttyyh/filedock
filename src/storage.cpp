@@ -68,9 +68,13 @@ Db::Db(const fs::path& path) {
     if (sqlite3_open_v2(path_utf8(path).c_str(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK) {
         if (db) sqlite3_close(db); db = nullptr; throw std::runtime_error("Cannot open database");
     }
-    sqlite3_busy_timeout(db, 5000);
-    execute("PRAGMA foreign_keys=ON");
-    execute("PRAGMA synchronous=FULL");
+    try {
+        sqlite3_busy_timeout(db, 5000);
+        execute("PRAGMA foreign_keys=ON");
+        execute("PRAGMA synchronous=FULL");
+    } catch (...) {
+        sqlite3_close(db); db = nullptr; throw;
+    }
 }
 Db::~Db() { if (db) sqlite3_close(db); }
 Json::Array Db::query(const std::string& sql, std::initializer_list<Json> args) {

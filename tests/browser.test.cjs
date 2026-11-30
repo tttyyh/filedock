@@ -350,3 +350,88 @@ test("initial connection failure offers a usable retry action", {timeout: 45000}
   await eventually(async () => !(await page.locator("#retry-connection").isVisible()) && (await page.locator("#auth-error").innerText()) === "", "Retry did not restore connection");
   await page.locator("#auth-user").waitFor({state: "visible"});
 });
+
+test("account changes notify other tabs and clear private views", {timeout: 45000}, async t => {
+  const page = await pageFor(t); await signup(page);
+  await choose(page, "tab-private.txt", Buffer.from("private tab"));
+  await uploaded(page, "tab-private.txt");
+  const other = await page.context().newPage();
+  await other.goto(base);
+  await other.locator("#workspace").waitFor({state: "visible"});
+  await other.locator("#logout").click();
+  await page.locator("#auth-view").waitFor({state: "visible"});
+  assert.ok((await page.locator("#auth-error").innerText()).includes("其他页面"));
+  assert.equal(await page.locator("#file-list tr").count(), 0);
+  await other.locator("#auth-view").waitFor({state: "visible"});
+  await signup(other, false);
+  assert.equal(await page.locator("#workspace").isVisible(), false);
+});
+
+test("stale tab cannot upload into a new account even without notifications", {timeout: 45000}, async t => {
+  const page = await pageFor(t);
+  await page.addInitScript(() => {globalThis.BroadcastChannel = undefined;});
+  await signup(page);
+  await choose(page, "old-tab-private.txt", Buffer.from("old account"));
+  await uploaded(page, "old-tab-private.txt");
+  const other = await page.context().newPage();
+  await other.goto(base);
+  await other.locator("#workspace").waitFor({state: "visible"});
+  await other.locator("#logout").click();
+  await other.locator("#auth-view").waitFor({state: "visible"});
+  await signup(other, false);
+  assert.equal(await page.locator("#workspace").isVisible(), true, "Fixture did not retain a stale page");
+  await choose(page, "must-not-enter-new-account.txt", Buffer.from("wrong recipient"));
+  await page.locator("#auth-view").waitFor({state: "visible"});
+  assert.ok((await page.locator("#auth-error").innerText()).includes("其他页面"));
+  assert.equal((await json(other, "/api/uploads")).uploads.length, 0);
+  assert.equal((await json(other, "/api/files")).files.length, 0);
+  assert.equal(await page.locator("#file-list tr").count(), 0);
+});
+
+test("cancellation finds committed initialization after its response is lost", {timeout: 45000}, async t => {
+  const page = await pageFor(t); await signup(page);
+  let release, arrived;
+  const gate = new Promise(resolve => {release = resolve;});
+  const committed = new Promise(resolve => {arrived = resolve;});
+  await page.route("**/api/uploads", async route => {
+    if (route.request().method() === "POST") {
+      const response = await route.fetch();
+      assert.equal(response.status(), 201);
+      arrived(); await gate; await route.abort("connectionreset"); return;
+    }
+    await route.continue();
+  });
+  await page.locator('[data-view="uploads"]').click();
+  await choose(page, "lost-init-response.bin", Buffer.alloc(1048576, 81), "#choose-upload");
+  await committed;
+  assert.equal((await json(page, "/api/uploads")).uploads.length, 1, "Fixture did not commit initialization");
+  await page.locator("#upload-list").getByRole("button", {name: "取消", exact: true}).click();
+  release();
+  await eventually(async () => await page.locator("#upload-list .task").count() === 0, "Cancelled task remains");
+  assert.equal((await json(page, "/api/uploads")).uploads.length, 0);
+  assert.equal((await json(page, "/api/stats")).reserved_bytes, 0);
+});
+
+test("lost chunk acknowledgement resumes from committed server offset", {timeout: 45000}, async t => {
+  const page = await pageFor(t); await signup(page);
+  let lost = false;
+  const offsets = [];
+  await page.route("**/api/uploads/*", async route => {
+    if (route.request().method() === "PUT") {
+      offsets.push(Number(route.request().headers()["upload-offset"]));
+      if (!lost) {
+        lost = true;
+        const response = await route.fetch();
+        assert.equal(response.status(), 200);
+        await route.abort("connectionreset"); return;
+      }
+    }
+    await route.continue();
+  });
+  const content = Buffer.alloc(1048576 + 25, 83);
+  await choose(page, "lost-chunk-response.bin", content);
+  await uploaded(page, "lost-chunk-response.bin");
+  assert.equal(offsets[0], 0);
+  assert.equal(offsets[1], 1048576, "The acknowledged-on-disk block was sent again");
+  assert.deepEqual(await download(page, "lost-chunk-response.bin"), content);
+});

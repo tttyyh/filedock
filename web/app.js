@@ -2,6 +2,7 @@
   "use strict";
   const $ = id => document.getElementById(id);
   const transport = new FileDockApi();
+  const accountChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("filedock-account") : null;
   const state = {user: null, epoch: 0, view: "files", files: [], remote: [], fileRequest: 0, refreshRequest: 0, resumeTarget: null};
   let register = false, toastTimer, searchTimer, modalSerial = 0;
   const queue = new FileDockUploadQueue({
@@ -48,13 +49,15 @@
   async function api(path, options = {}) {
     const epoch = state.epoch;
     try {
-      const value = await transport.request(path, options);
+      const headers = {...options.headers};
+      if (state.user) headers["X-FileDock-User"] = String(state.user.id);
+      const value = await transport.request(path, {...options, headers});
       if (epoch !== state.epoch) throw stoppedRequest();
       $("connection-label").textContent = "本机服务已连接";
       return value;
     } catch (error) {
       if (error.status === 401 && state.user && epoch === state.epoch)
-        showAuth("登录已过期，请重新登录；未完成的上传保留在原账号中。");
+        showAuth(error.message + "；未完成的上传保留在原账号中。");
       if (error.transient) $("connection-label").textContent = "连接暂时中断";
       throw error;
     }
@@ -86,6 +89,14 @@
     $("username").textContent = user.username;
     $("avatar").textContent = user.username[0].toUpperCase();
   }
+  function announceAccount(id) {
+    if (accountChannel) accountChannel.postMessage({userId: id});
+  }
+  if (accountChannel) accountChannel.onmessage = event => {
+    const id = event.data && event.data.userId;
+    if (state.user && id !== state.user.id)
+      showAuth("账号已在其他页面退出或切换，请重新登录；未完成任务仍保留在原账号中。");
+  };
   function authMode(value) {
     register = value;
     $("tab-register").classList.toggle("selected", value);
@@ -103,13 +114,13 @@
       const data = await api(register ? "/api/register" : "/api/login", {method: "POST",
         json: {username: $("auth-user").value.trim(), password: $("auth-password").value}});
       $("auth-password").value = "";
-      enterWorkspace(data.user); setView("files"); await refresh();
+      enterWorkspace(data.user); announceAccount(data.user.id); setView("files"); await refresh();
     } catch (error) {if (error.name !== "AbortError") $("auth-error").textContent = error.message;}
     finally {$("auth-submit").disabled = false;}
   };
   $("logout").onclick = task(async () => {
     $("logout").disabled = true; queue.pauseAll();
-    try {await api("/api/logout", {method: "POST"}); showAuth(); $("auth-user").value = ""; toast("已退出登录");}
+    try {await api("/api/logout", {method: "POST"}); announceAccount(null); showAuth(); $("auth-user").value = ""; toast("已退出登录");}
     finally {$("logout").disabled = false;}
   });
   function setView(view) {

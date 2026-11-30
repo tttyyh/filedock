@@ -44,7 +44,10 @@ Response file_response(const Request& req, const fs::path& path, const std::stri
 class HttpServer {
     SOCKET listener = INVALID_SOCKET;
     std::atomic<bool> running{true};
+    uint32_t request_timeout_ms;
+
 public:
+    explicit HttpServer(uint32_t timeout_ms = 15000) : request_timeout_ms(timeout_ms) {}
     ~HttpServer();
     bool listen(int port, const std::function<Response(const Request&)>& handler, const std::function<void()>& on_ready = {});
     void stop();

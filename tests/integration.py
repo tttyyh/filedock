@@ -264,12 +264,17 @@ class FileDockTests(unittest.TestCase):
         cases = [
             (b"Content-Length: 0\r\nContent-Length: 0\r\n", b"400"),
             (b"Content-Length: -1\r\n", b"400"),
+            (b"Content-Length: \r\n", b"400"),
+            (b"Transfer-Encoding: \r\n", b"501"),
             (b"Transfer-Encoding: chunked\r\n", b"501"),
             (b"Content-Length: 1048577\r\n", b"413"),
         ]
         for headers, expected in cases:
             result = self.raw_request(b"POST /api/login HTTP/1.1\r\n" + host + headers + b"\r\n")
             self.assertIn(expected, result)
+        for request_line in [b"GE(T / HTTP/1.1\r\n", b"GET /\t HTTP/1.1\r\n"]:
+            self.assertIn(b"400", self.raw_request(request_line + host + b"\r\n"))
+
     def test_18_json_validation(self):
         for raw in [b'{"username":"alice","username":"bob","password":"password"}', b'{"username":"alice","password":"\\ud800"}', b'{"size":1.5}', b'{"a":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}', b'{"username":"\xff"}']:
             self.assertEqual(Client(self.port).request("POST", "/api/login", raw=raw, headers={"Content-Type": "application/json"})[0], 400)
@@ -313,6 +318,47 @@ class FileDockTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertTrue(content)
             self.assertIn("javascript", headers["Content-Type"])
+
+    def test_23_registration_failure_does_not_leave_half_created_account(self):
+        candidate = Client(self.port)
+        with closing(sqlite3.connect(self.data / "filedock.sqlite3")) as db, db:
+            db.execute("CREATE TRIGGER fail_http_session BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT,'injected session failure'); END")
+        try:
+            status, _, headers = candidate.request("POST", "/api/register", {"username": "rollback_http_user", "password": "test-password-123"})
+            self.assertEqual(status, 500)
+            self.assertNotIn("Set-Cookie", headers)
+            with closing(sqlite3.connect(self.data / "filedock.sqlite3")) as db:
+                self.assertIsNone(db.execute("SELECT 1 FROM users WHERE username='rollback_http_user'").fetchone())
+        finally:
+            with closing(sqlite3.connect(self.data / "filedock.sqlite3")) as db, db:
+                db.execute("DROP TRIGGER fail_http_session")
+        self.assertEqual(candidate.request("POST", "/api/register", {"username": "rollback_http_user", "password": "test-password-123"})[0], 201)
+
+    def test_24_failed_login_audit_does_not_commit_session(self):
+        with closing(sqlite3.connect(self.data / "filedock.sqlite3")) as db, db:
+            before = db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            db.execute("CREATE TRIGGER fail_http_audit BEFORE INSERT ON audit WHEN NEW.action='login' BEGIN SELECT RAISE(ABORT,'injected audit failure'); END")
+        try:
+            candidate = Client(self.port)
+            status, _, headers = candidate.request("POST", "/api/login", {"username": "alice", "password": "test-password-123"})
+            self.assertEqual(status, 500)
+            self.assertNotIn("Set-Cookie", headers)
+            with closing(sqlite3.connect(self.data / "filedock.sqlite3")) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], before)
+            self.assertEqual(self.alice.request("GET", "/api/me")[0], 200)
+        finally:
+            with closing(sqlite3.connect(self.data / "filedock.sqlite3")) as db, db:
+                db.execute("DROP TRIGGER fail_http_audit")
+
+    def test_25_stale_browser_account_binding_prevents_mutations(self):
+        _, me, _ = self.alice.request("GET", "/api/me")
+        stale = {"X-FileDock-User": str(me["user"]["id"])}
+        _, original, _ = self.bob.request("GET", "/api/uploads")
+        self.assertEqual(self.bob.request("GET", "/api/files", headers=stale)[0], 401)
+        self.assertEqual(self.bob.request("POST", "/api/uploads", {"name": "wrong-account.txt", "size": 0, "sha256": hashlib.sha256(b"").hexdigest()}, headers=stale)[0], 401)
+        self.assertEqual(self.bob.request("POST", "/api/logout", headers=stale)[0], 401)
+        self.assertEqual(self.bob.request("GET", "/api/uploads")[1], original)
+        self.assertEqual(self.bob.request("GET", "/api/me")[0], 200)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

@@ -98,23 +98,28 @@ class App::Impl {
         rate_limit(); auto data = parse_body(req); auto name = field(data, "username"), password = field(data, "password");
         if (!std::regex_match(name, std::regex("[A-Za-z0-9_]{3,32}"))) throw ApiError(400, "用户名须为 3–32 位字母、数字或下划线");
         if (password.size() < 8 || password.size() > 128) throw ApiError(400, "密码须为 8–128 字节");
-        int64_t uid;
+        int64_t uid = 0;
+        std::string salt, hash;
         if (registration) {
-            auto salt = random_hex(16), hash = password_hash(password, salt);
-            Transaction tx(db);
-            if (!db.query("SELECT id FROM users WHERE username=?", {name}).empty()) throw ApiError(409, "用户名已存在");
-            db.execute("INSERT INTO users(username,salt,password_hash,created_at) VALUES(?,?,?,?)", {name, salt, hash, now()});
-            uid = db.inserted_id(); audit(db, uid, "register", "创建账号"); tx.commit();
+            salt = random_hex(16); hash = password_hash(password, salt);
         } else {
             auto rows = db.query("SELECT id,salt,password_hash FROM users WHERE username=?", {name});
-            auto salt = rows.empty() ? std::string(32, '0') : rows[0].at("salt").str();
-            auto hash = password_hash(password, salt);
+            salt = rows.empty() ? std::string(32, '0') : rows[0].at("salt").str();
+            hash = password_hash(password, salt);
             if (rows.empty() || !equal_secret(hash, rows[0].at("password_hash").str())) throw ApiError(401, "用户名或密码错误");
             uid = rows[0].at("id").integer();
+        }
+        // User, session and audit must either all commit or all roll back.
+        Transaction tx(db);
+        if (registration) {
+            if (!db.query("SELECT id FROM users WHERE username=?", {name}).empty()) throw ApiError(409, "用户名已存在");
+            db.execute("INSERT INTO users(username,salt,password_hash,created_at) VALUES(?,?,?,?)", {name, salt, hash, now()});
+            uid = db.inserted_id(); audit(db, uid, "register", "创建账号");
         }
         auto token = random_hex(32);
         db.execute("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)", {sha256(token), uid, now() + SESSION_SECONDS});
         audit(db, uid, "login", "登录");
+        tx.commit();
         Response res(Json::object({{"user", Json::object({{"id", uid}, {"username", name}})}}), registration ? 201 : 200);
         res.headers["Set-Cookie"] = "fd_token=" + token + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" + std::to_string(SESSION_SECONDS);
         return res;
@@ -235,16 +240,25 @@ public:
         auto p = parts(req.path);
         if (p.size() >= 2 && p[0] == "api" && p[1] == "shared") return shared(db, req, p);
         auto current = user(db, req); auto uid = current.at("id").integer();
+        // Cookies are shared across tabs; reject requests from an older account UI.
+        auto expected_user = req.header("x-filedock-user");
+        if (!expected_user.empty() && expected_user != std::to_string(uid))
+            throw ApiError(401, "账号已在其他页面切换，请重新登录；未完成任务仍保留在原账号中");
+
         if (get && req.path == "/api/me") return Response(Json::object({{"user", current}}));
         if (req.method == "POST" && req.path == "/api/logout") {
             db.execute("DELETE FROM sessions WHERE token_hash=?", {sha256(cookie_token(req))});
             Response res(Json::object({{"ok", true}})); res.headers["Set-Cookie"] = "fd_token=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"; return res;
         }
         if (get && req.path == "/api/stats") {
-            auto f = db.query("SELECT COUNT(*) AS files,COALESCE(SUM(size),0) AS used_bytes FROM files WHERE user_id=?", {uid})[0];
-            auto pending = db.query("SELECT COUNT(*) AS uploads,COALESCE(SUM(size),0) AS reserved_bytes FROM uploads WHERE user_id=? AND completed=0", {uid})[0];
-            auto count = db.query("SELECT COUNT(*) AS n FROM shares WHERE user_id=? AND expires_at>?", {uid, now()})[0].at("n");
-            return Response(Json::object({{"files", f.at("files")}, {"used_bytes", f.at("used_bytes")}, {"reserved_bytes", pending.at("reserved_bytes")}, {"uploads", pending.at("uploads")}, {"shares", count}, {"quota_bytes", QUOTA_BYTES}}));
+            // One statement gives a consistent snapshot while uploads are finalized.
+            auto s = db.query(
+                "SELECT f.files,f.used_bytes,p.uploads,p.reserved_bytes,s.shares FROM "
+                "(SELECT COUNT(*) AS files,COALESCE(SUM(size),0) AS used_bytes FROM files WHERE user_id=?) f CROSS JOIN "
+                "(SELECT COUNT(*) AS uploads,COALESCE(SUM(size),0) AS reserved_bytes FROM uploads WHERE user_id=? AND completed=0) p CROSS JOIN "
+                "(SELECT COUNT(*) AS shares FROM shares WHERE user_id=? AND expires_at>?) s", {uid, uid, uid, now()})[0];
+            return Response(Json::object({{"files", s.at("files")}, {"used_bytes", s.at("used_bytes")},
+                {"reserved_bytes", s.at("reserved_bytes")}, {"uploads", s.at("uploads")}, {"shares", s.at("shares")}, {"quota_bytes", QUOTA_BYTES}}));
         }
         if (get && req.path == "/api/files") {
             auto search = query_value(req.query, "q");

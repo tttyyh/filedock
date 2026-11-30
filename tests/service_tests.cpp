@@ -156,6 +156,124 @@ int wmain(int argc,wchar_t** argv){
         Db db(root/"filedock.sqlite3");db.execute("UPDATE shares SET expires_at=0 WHERE id=?",{shared.at("id")});
         require(alice.call("POST",path).status==404,"Expired share revived");
     });
+    auto expect_failure = [&](const std::function<void()>& action) {
+        bool failed = false;
+        try { action(); } catch (const std::exception&) { failed = true; }
+        require(failed, "Injected storage failure was not surfaced");
+    };
+    struct TriggerCleanup {
+        Db& db; std::string name;
+        ~TriggerCleanup() { try { db.execute("DROP TRIGGER IF EXISTS " + name); } catch (...) {} }
+    };
+    test("registration rolls back user if session storage fails",[&]{
+        Db db(root/"filedock.sqlite3");
+        auto sessions=db.query("SELECT COUNT(*) AS n FROM sessions")[0].at("n").integer();
+        {
+            TriggerCleanup cleanup{db,"fail_session"};
+            db.execute("CREATE TRIGGER fail_session BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT,'injected session failure'); END");
+            Client candidate(service.get());
+            expect_failure([&]{candidate.call("POST","/api/register",account("rollback_user"));});
+            require(db.query("SELECT id FROM users WHERE username='rollback_user'").empty(),"Half-created account remained");
+            require(db.query("SELECT COUNT(*) AS n FROM sessions")[0].at("n").integer()==sessions,"Session leaked");
+        }
+        Client candidate(service.get());
+        require(candidate.call("POST","/api/register",account("rollback_user")).status==201,"Retry could not create account");
+    });
+    test("login rolls back session if audit storage fails",[&]{
+        Db db(root/"filedock.sqlite3");
+        auto before=db.query("SELECT COUNT(*) AS n FROM sessions")[0].at("n").integer();
+        TriggerCleanup cleanup{db,"fail_login_audit"};
+        db.execute("CREATE TRIGGER fail_login_audit BEFORE INSERT ON audit WHEN NEW.action='login' BEGIN SELECT RAISE(ABORT,'injected audit failure'); END");
+        Client candidate(service.get());expect_failure([&]{candidate.call("POST","/api/login",account("alice"));});
+        require(db.query("SELECT COUNT(*) AS n FROM sessions")[0].at("n").integer()==before,"Unreported session committed");
+        require(alice.call("GET","/api/me").status==200,"Existing session damaged");
+    });
+    test("chunk commit failure preserves progress and retry bytes",[&]{
+        auto u=init(alice,"retry-after-db-failure");auto id=u.at("id").str();Db db(root/"filedock.sqlite3");
+        {
+            TriggerCleanup cleanup{db,"fail_offset"};
+            db.execute("CREATE TRIGGER fail_offset BEFORE UPDATE OF offset ON uploads WHEN NEW.id='"+id+"' BEGIN SELECT RAISE(ABORT,'injected progress failure'); END");
+            expect_failure([&]{chunk(alice,u,"retry-after-db-failure");});
+            require(body(alice.call("GET","/api/uploads/"+id)).at("offset").integer()==0,"Failed commit advanced progress");
+            require(complete(alice,u).status==409,"Uncommitted bytes archived");
+        }
+        require(chunk(alice,u,"retry-after-db-failure").status==200&&complete(alice,u).status==201,"Retry did not recover");
+        require(contents(alice.call("GET","/api/files/"+id+"/download"))=="retry-after-db-failure","Retry duplicated bytes");
+    });
+    test("finalization database failure survives service restart",[&]{
+        auto u=init(alice,"recover-final-commit");auto id=u.at("id").str();require(chunk(alice,u,"recover-final-commit").status==200,"Chunk failed");Db db(root/"filedock.sqlite3");
+        {
+            TriggerCleanup cleanup{db,"fail_archive"};
+            db.execute("CREATE TRIGGER fail_archive BEFORE INSERT ON files WHEN NEW.id='"+id+"' BEGIN SELECT RAISE(ABORT,'injected archive failure'); END");
+            expect_failure([&]{complete(alice,u);});
+            require(db.query("SELECT id FROM files WHERE id=?",{id}).empty(),"Failed archive committed");
+            require(body(alice.call("GET","/api/uploads/"+id)).at("completed").integer()==0,"False completion recorded");
+            require(fs::exists(root/"blobs"/id),"Recovery blob lost");
+        }
+        restart();require(complete(alice,u).status==201,"Restart did not recover archive");
+        require(contents(alice.call("GET","/api/files/"+id+"/download"))=="recover-final-commit","Recovered bytes differ");
+    });
+    test("locked upload file fails without advancing offset",[&]{
+        auto u=init(alice,"file-locked");auto id=u.at("id").str();
+        {
+            HANDLE h=CreateFileW((root/"uploads"/(id+".part")).c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+            require(h!=INVALID_HANDLE_VALUE,"Cannot create real sharing restriction");
+            auto owner=std::shared_ptr<void>(h,[](void* handle){CloseHandle(static_cast<HANDLE>(handle));});
+            expect_failure([&]{chunk(alice,u,"file-locked");});
+            require(body(alice.call("GET","/api/uploads/"+id)).at("offset").integer()==0,"Locked file advanced offset");
+        }
+        require(chunk(alice,u,"file-locked").status==200&&complete(alice,u).status==201,"Upload did not recover after unlocking");
+    });
+    test("truncated and missing partials cannot falsely complete",[&]{
+        auto u=init(alice,"firstSECOND");auto id=u.at("id").str();
+        require(chunk(alice,u,"first").status==200,"Chunk failed");
+        fs::resize_file(root/"uploads"/(id+".part"),2);
+        require(chunk(alice,u,"SECOND",5).status==409,"Truncated prefix accepted");
+        require(body(alice.call("GET","/api/uploads/"+id)).at("offset").integer()==5,"Damaged upload offset changed");
+        fs::remove(root/"uploads"/(id+".part"));
+        require(chunk(alice,u,"SECOND",5).status==409&&complete(alice,u).status==409,"Missing data completed");
+        require(alice.call("DELETE","/api/uploads/"+id).status==200,"Damaged upload could not be cancelled");
+    });
+    test("stale tab account binding rejects reads mutations and logout",[&]{
+        auto alice_id=body(alice.call("GET","/api/me")).at("user").at("id").integer();
+        auto bob_id=body(bob.call("GET","/api/me")).at("user").at("id").integer();
+        std::map<std::string,std::string> stale{{"x-filedock-user",std::to_string(alice_id)}};
+        auto before=body(bob.call("GET","/api/uploads")).at("uploads").dump();
+        require(bob.call("GET","/api/files",{},stale).status==401,"Stale tab read another account");
+        require(bob.call("POST","/api/uploads",Json::object({{"name","wrong-account"},{"size",0},{"sha256",sha256("")}}),stale).status==401,"Stale tab created a task");
+        require(bob.call("POST","/api/logout",{},stale).status==401,"Stale tab logged out the new account");
+        require(body(bob.call("GET","/api/uploads")).at("uploads").dump()==before,"Wrong-account request changed tasks");
+        require(bob.call("GET","/api/me",{},{{"x-filedock-user",std::to_string(bob_id)}}).status==200,"Matching account rejected");
+    });
+    test("parallel finalization archives exactly once",[&]{
+        auto u=init(alice,"concurrent-complete");auto id=u.at("id").str();require(chunk(alice,u,"concurrent-complete").status==200,"Chunk failed");
+        std::vector<std::future<int>> requests;
+        for(int i=0;i<6;++i)requests.push_back(std::async(std::launch::async,[&]{return complete(alice,u).status;}));
+        int created=0;for(auto& f:requests){auto status=f.get();require(status==200||status==201,"Concurrent complete failed");if(status==201)++created;}
+        require(created==1,"Archive was created more than once");
+        Db db(root/"filedock.sqlite3");require(db.query("SELECT COUNT(*) AS n FROM files WHERE id=?",{id})[0].at("n").integer()==1,"Duplicate archive metadata");
+        require(contents(alice.call("GET","/api/files/"+id+"/download"))=="concurrent-complete","Concurrent completion changed bytes");
+    });
+    test("unfinished task limit includes zero byte files",[&]{
+        std::vector<std::string> ids;
+        for(int i=0;i<32;++i)ids.push_back(init(bob,"","empty-reservation-"+std::to_string(i)).at("id").str());
+        require(bob.call("POST","/api/uploads",Json::object({{"name","one-more-empty"},{"size",0},{"sha256",sha256("")}})).status==409,"Zero-byte tasks bypassed limit");
+        for(auto& id:ids)require(bob.call("DELETE","/api/uploads/"+id).status==200,"Cannot release task slot");
+    });
+    test("concurrent reservations cannot oversubscribe quota",[&]{
+        std::vector<std::string> ids;
+        for(int i=0;i<3;++i){
+            auto r=bob.call("POST","/api/uploads",Json::object({{"name","concurrent-reserve-base-"+std::to_string(i)},{"size",MAX_FILE_BYTES},{"sha256",std::string(64,'a')}}));
+            require(r.status==201,"Base reservation failed");ids.push_back(body(r).at("id").str());
+        }
+        std::vector<std::future<Response>> requests;
+        for(int i=0;i<8;++i)requests.push_back(std::async(std::launch::async,[&,i]{
+            return bob.call("POST","/api/uploads",Json::object({{"name","concurrent-last-slot-"+std::to_string(i)},{"size",MAX_FILE_BYTES},{"sha256",std::string(64,'a')}}));
+        }));
+        int accepted=0;for(auto& f:requests){auto r=f.get();require(r.status==201||r.status==409,"Reservation request failed");if(r.status==201){++accepted;ids.push_back(body(r).at("id").str());}}
+        require(accepted==1,"Concurrent requests oversubscribed quota");
+        for(auto& id:ids)require(bob.call("DELETE","/api/uploads/"+id).status==200,"Cannot release reservation");
+    });
     test("authentication rate limiting",[&]{
         int status=0;for(int i=0;i<31&&status!=429;++i)status=guest.call("POST","/api/login",Json::object({{"username","nobody"},{"password","bad-password"}})).status;
         require(status==429,"Rate limit missing");

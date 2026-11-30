@@ -83,6 +83,13 @@
       if (job.execution) await job.execution.catch(() => {});
       if (job.generation !== this.generation) return;
       try {
+        if (!job.id && job.initializationUncertain) {
+          // The server may have committed initialization before its response was lost.
+          const remote = await this.request("/api/uploads");
+          const match = remote.uploads.find(item => item.name === job.file.name &&
+            item.size === job.file.size && item.sha256 === job.hash);
+          if (match) job.id = match.id;
+        }
         if (job.id) await this.request("/api/uploads/" + job.id, {method: "DELETE"});
         if (job.generation !== this.generation) return;
         job.status = "cancelled";
@@ -159,10 +166,13 @@
             job.id = null;
           }
         }
-        if (!meta) meta = await this.call(job, "/api/uploads", {
-          method: "POST", json: {name: job.file.name, size: job.file.size, sha256: job.hash}
-        });
-        job.id = meta.id;
+        if (!meta) {
+          job.initializationUncertain = true;
+          meta = await this.call(job, "/api/uploads", {
+            method: "POST", json: {name: job.file.name, size: job.file.size, sha256: job.hash}
+          });
+        }
+        job.id = meta.id; job.initializationUncertain = false;
         job.offset = this.validateMeta(job, meta);
       } finally { job.initializing = false; }
       if (this.stopped(job)) return;

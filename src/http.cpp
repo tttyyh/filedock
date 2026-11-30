@@ -1,6 +1,8 @@
 #include "http.hpp"
 #include <algorithm>
 #include <charconv>
+#include <chrono>
+#include <set>
 #include <condition_variable>
 #include <fstream>
 #include <iostream>
@@ -22,11 +24,26 @@ uint64_t decimal(std::string_view s) {
     if (s.empty() || r.ec != std::errc{} || r.ptr != s.data() + s.size()) throw ApiError(400, "Invalid Content-Length or range");
     return n;
 }
-Request read_request(SOCKET socket) {
+using Clock = std::chrono::steady_clock;
+bool token_char(unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9') || std::string("!#$%&'*+-.^_`|~").find(c) != std::string::npos;
+}
+int receive(SOCKET socket, char* buffer, int size, Clock::time_point deadline) {
+    auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+    if (left <= 0) throw ApiError(408, "Request deadline exceeded");
+    DWORD timeout = DWORD(left);
+    setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char*>(&timeout), sizeof(timeout));
+    int got = recv(socket, buffer, size, 0);
+    if (Clock::now() >= deadline || (got <= 0 && WSAGetLastError() == WSAETIMEDOUT))
+        throw ApiError(408, "Request deadline exceeded");
+    return got;
+}
+Request read_request(SOCKET socket, Clock::time_point deadline) {
     std::string input; char buffer[8192]; size_t end;
     while ((end = input.find("\r\n\r\n")) == std::string::npos) {
         if (input.size() > MAX_HEADERS) throw ApiError(431, "Request headers too large");
-        int got = recv(socket, buffer, sizeof(buffer), 0);
+        int got = receive(socket, buffer, sizeof(buffer), deadline);
         if (got <= 0) throw ApiError(400, "Incomplete request headers");
         input.append(buffer, got);
     }
@@ -38,6 +55,10 @@ Request read_request(SOCKET socket) {
     auto version = first.substr(sp2 + 1);
     if (version != "HTTP/1.1" && version != "HTTP/1.0") throw ApiError(505, "HTTP version unsupported");
     Request req; req.method = first.substr(0, sp); auto target = first.substr(sp + 1, sp2 - sp - 1);
+    if (req.method.empty() || !std::all_of(req.method.begin(), req.method.end(), token_char))
+        throw ApiError(400, "Invalid HTTP method");
+    for (unsigned char c : target) if (c <= 32 || c == 127) throw ApiError(400, "Invalid request target");
+
     if (target.empty() || target[0] != '/' || target.find('#') != std::string::npos || target.size() > 4096) throw ApiError(400, "Invalid request target");
     auto question = target.find('?'); req.path = target.substr(0, question); if (question != std::string::npos) req.query = target.substr(question + 1);
     size_t cursor = line_end + 2;
@@ -45,20 +66,20 @@ Request read_request(SOCKET socket) {
         auto next = input.find("\r\n", cursor); auto line = input.substr(cursor, next - cursor); auto colon = line.find(':');
         if (colon == std::string::npos || colon == 0) throw ApiError(400, "Invalid header");
         auto key = lower(line.substr(0, colon)), val = trim(line.substr(colon + 1));
-        for (unsigned char c : key) if (!(isalnum(c) || std::string("!#$%&'*+-.^_`|~").find(c) != std::string::npos)) throw ApiError(400, "Invalid header name");
+        for (unsigned char c : key) if (!token_char(c)) throw ApiError(400, "Invalid header name");
         for (unsigned char c : val) if ((c < 32 && c != '\t') || c == 127) throw ApiError(400, "Invalid header value");
         if (!req.headers.emplace(key, val).second) throw ApiError(400, "Duplicate header");
         cursor = next + 2;
     }
     if (req.header("host").empty()) throw ApiError(400, "Host required");
-    if (!req.header("transfer-encoding").empty()) throw ApiError(501, "Chunked HTTP request bodies are unsupported; use Content-Length");
+    if (req.headers.count("transfer-encoding")) throw ApiError(501, "Chunked HTTP request bodies are unsupported; use Content-Length");
     if (!req.header("expect").empty()) throw ApiError(417, "Expect is unsupported");
-    auto length = req.header("content-length").empty() ? 0 : decimal(req.header("content-length"));
+    auto length = req.headers.count("content-length") ? decimal(req.header("content-length")) : 0;
     if (length > MAX_BODY) throw ApiError(413, "Body exceeds 1 MiB; use the resumable upload API");
     req.body = input.substr(end + 4);
     if (req.body.size() > length) throw ApiError(400, "Body exceeds Content-Length");
     while (req.body.size() < length) {
-        int got = recv(socket, buffer, int(std::min<uint64_t>(sizeof(buffer), length - req.body.size())), 0);
+        int got = receive(socket, buffer, int(std::min<uint64_t>(sizeof(buffer), length - req.body.size())), deadline);
         if (got <= 0) throw ApiError(400, "Incomplete request body");
         req.body.append(buffer, got);
     }
@@ -72,6 +93,7 @@ std::string reason(int status) {
     switch (status) {
     case 200:return "OK"; case 201:return "Created"; case 206:return "Partial Content"; case 204:return "No Content";
     case 400:return "Bad Request"; case 401:return "Unauthorized"; case 403:return "Forbidden"; case 404:return "Not Found";
+    case 408:return "Request Timeout"; case 505:return "HTTP Version Not Supported";
     case 409:return "Conflict"; case 413:return "Content Too Large"; case 416:return "Range Not Satisfiable";
     case 417:return "Expectation Failed"; case 422:return "Unprocessable Content"; case 429:return "Too Many Requests";
     case 431:return "Request Header Fields Too Large"; case 501:return "Not Implemented"; case 503:return "Service Unavailable";
@@ -169,31 +191,60 @@ bool HttpServer::listen(int port, const std::function<Response(const Request&)>&
     if (bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR || ::listen(listener, 64) == SOCKET_ERROR) {
         closesocket(listener); listener = INVALID_SOCKET; WSACleanup(); return false;
     }
-    std::mutex mutex; std::condition_variable cv; std::queue<SOCKET> queue; bool done = false;
+    struct Pending { SOCKET socket; Clock::time_point deadline; };
+    std::mutex mutex; std::condition_variable cv; std::queue<Pending> queue;
+    std::set<SOCKET> clients; bool done = false;
     std::vector<std::thread> workers;
-    for (int i = 0; i < 8; ++i) workers.emplace_back([&] {
-        while (true) {
-            SOCKET client;
-            { std::unique_lock lock(mutex); cv.wait(lock, [&] { return done || !queue.empty(); }); if (done && queue.empty()) return; client = queue.front(); queue.pop(); }
-            DWORD timeout = 15000; setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char*>(&timeout), sizeof(timeout)); setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<char*>(&timeout), sizeof(timeout));
-            bool head = false;
-            try { auto req = read_request(client); head = req.method == "HEAD"; send_response(client, handler(req), head); }
-            catch (const ApiError& e) { send_response(client, Response(Json::object({{"error", e.what()}}), e.status), head); }
-            catch (const std::exception& e) { std::cerr << "Request failed: " << e.what() << '\n'; send_response(client, Response(Json::object({{"error", "服务暂时不可用，请稍后重试"}}), 500), head); }
-            shutdown(client, SD_SEND); closesocket(client);
-        }
-    });
+    auto close_client = [&](SOCKET client) {
+        std::lock_guard lock(mutex);
+        clients.erase(client); shutdown(client, SD_SEND); closesocket(client);
+    };
+    try {
+        for (int i = 0; i < 8; ++i) workers.emplace_back([&] {
+            while (true) {
+                Pending pending;
+                { std::unique_lock lock(mutex); cv.wait(lock, [&] { return done || !queue.empty(); });
+                  if (done) return; pending = queue.front(); queue.pop(); }
+                auto client = pending.socket;
+                DWORD timeout = 15000;
+                setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<char*>(&timeout), sizeof(timeout));
+                bool head = false;
+                try {
+                    auto req = read_request(client, pending.deadline); head = req.method == "HEAD";
+                    send_response(client, handler(req), head);
+                } catch (const ApiError& e) {
+                    try { send_response(client, Response(Json::object({{"error", e.what()}}), e.status), head); } catch (...) {}
+                } catch (const std::exception& e) {
+                    std::cerr << "Request failed: " << e.what() << '\n';
+                    try { send_response(client, Response(Json::object({{"error", "服务暂时不可用，请稍后重试"}}), 500), head); } catch (...) {}
+                } catch (...) {}
+                close_client(client);
+            }
+        });
+    } catch (...) {
+        { std::lock_guard lock(mutex); done = true; } cv.notify_all();
+        for (auto& worker : workers) worker.join();
+        closesocket(listener); listener = INVALID_SOCKET; WSACleanup(); return false;
+    }
     if (on_ready) on_ready();
     while (running) {
         fd_set readfds; FD_ZERO(&readfds); FD_SET(listener, &readfds); timeval wait{0, 200000};
         if (select(0, &readfds, nullptr, nullptr, &wait) <= 0) continue;
         auto client = accept(listener, nullptr, nullptr); if (client == INVALID_SOCKET) continue;
         bool full;
-        { std::lock_guard lock(mutex); full = queue.size() >= 64; if (!full) queue.push(client); }
+        { std::lock_guard lock(mutex); full = queue.size() >= 64; if (!full) { clients.insert(client); queue.push({client, Clock::now() + std::chrono::milliseconds(request_timeout_ms)}); } }
         if (full) { closesocket(client); } else cv.notify_one();
     }
     closesocket(listener); listener = INVALID_SOCKET;
-    { std::lock_guard lock(mutex); done = true; } cv.notify_all();
+    {
+        std::lock_guard lock(mutex); done = true;
+        // Break active recv/send calls immediately; queued clients never enter handlers.
+        for (auto client : clients) shutdown(client, SD_BOTH);
+        while (!queue.empty()) {
+            auto client = queue.front().socket; queue.pop(); clients.erase(client); closesocket(client);
+        }
+    }
+    cv.notify_all();
     for (auto& worker : workers) worker.join(); WSACleanup(); return true;
 }
 }
