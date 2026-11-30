@@ -57,7 +57,8 @@
       return value;
     } catch (error) {
       if (error.status === 401 && state.user && epoch === state.epoch)
-        showAuth(error.message + "；未完成的上传保留在原账号中。");
+        showAuth(error.message.includes("其他页面") ? error.message :
+          "登录已过期，请重新登录；未完成的上传保留在原账号中。");
       if (error.transient) $("connection-label").textContent = "连接暂时中断";
       throw error;
     }
