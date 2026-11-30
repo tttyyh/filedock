@@ -46,7 +46,7 @@ class HttpServer {
     std::atomic<bool> running{true};
 public:
     ~HttpServer();
-    bool listen(int port, const std::function<Response(const Request&)>& handler);
+    bool listen(int port, const std::function<Response(const Request&)>& handler, const std::function<void()>& on_ready = {});
     void stop();
 };
 }

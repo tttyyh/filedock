@@ -1,8 +1,17 @@
-﻿param([int]$Port = 8787)
+﻿param([int]$Port = 8787, [switch]$NoBrowser)
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $Executable = Join-Path $ProjectRoot "build\Release\filedock.exe"
-if (-not (Test-Path -LiteralPath $Executable)) { & (Join-Path $PSScriptRoot "build.ps1") }
-Write-Host "Open http://127.0.0.1:$Port in your browser. Ctrl+C to stop."
-& $Executable --port $Port --data (Join-Path $ProjectRoot "data") --web (Join-Path $ProjectRoot "web")
+$NeedsBuild = -not (Test-Path -LiteralPath $Executable)
+if (-not $NeedsBuild) {
+    $BuiltAt = (Get-Item -LiteralPath $Executable).LastWriteTimeUtc
+    $Sources = @(Get-ChildItem -LiteralPath (Join-Path $ProjectRoot "src") -File -Recurse)
+    $Sources += Get-Item -LiteralPath (Join-Path $ProjectRoot "CMakeLists.txt")
+    $NeedsBuild = @($Sources | Where-Object { $_.LastWriteTimeUtc -gt $BuiltAt }).Count -gt 0
+}
+if ($NeedsBuild) { & (Join-Path $PSScriptRoot "build.ps1") }
+Write-Host "FileDock: http://127.0.0.1:$Port (Ctrl+C to stop)"
+$ServerArgs = @("--port", "$Port", "--data", (Join-Path $ProjectRoot "data"), "--web", (Join-Path $ProjectRoot "web"))
+if (-not $NoBrowser) { $ServerArgs += "--open-browser" }
+& $Executable @ServerArgs
 if ($LASTEXITCODE -ne 0) { throw "FileDock exited with code $LASTEXITCODE" }

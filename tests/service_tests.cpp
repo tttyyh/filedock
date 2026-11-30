@@ -141,6 +141,21 @@ int wmain(int argc,wchar_t** argv){
     test("stored secrets",[&]{
         Db db(root/"filedock.sqlite3");auto token=alice.cookie.substr(9);require(db.query("SELECT 1 FROM sessions WHERE token_hash=?",{token}).empty(),"Raw token stored");require(!db.query("SELECT 1 FROM sessions WHERE token_hash=?",{sha256(token)}).empty(),"Token hash missing");
     });
+    test("owner rotates sharing link without extending expiry",[&]{
+        auto f=upload(alice,"rotating-share");
+        auto shared=body(alice.call("POST","/api/files/"+f.at("id").str()+"/shares",Json::object({{"hours",1}})));
+        auto path="/api/shares/"+shared.at("id").str()+"/rotate";
+        require(bob.call("POST",path).status==404,"Another account rotated a share");
+        require(guest.call("POST",path).status==401,"Anonymous rotation accepted");
+        auto response=alice.call("POST",path);
+        require(response.status==200,"Rotation failed");
+        auto changed=body(response);
+        require(changed.at("expires_at").integer()==shared.at("expires_at").integer(),"Rotation extended expiry");
+        require(guest.call("GET","/api/shared/"+shared.at("url").str().substr(3)).status==404,"Old link remained active");
+        require(contents(guest.call("GET","/api/shared/"+changed.at("url").str().substr(3)+"/download"))=="rotating-share","New link failed");
+        Db db(root/"filedock.sqlite3");db.execute("UPDATE shares SET expires_at=0 WHERE id=?",{shared.at("id")});
+        require(alice.call("POST",path).status==404,"Expired share revived");
+    });
     test("authentication rate limiting",[&]{
         int status=0;for(int i=0;i<31&&status!=429;++i)status=guest.call("POST","/api/login",Json::object({{"username","nobody"},{"password","bad-password"}})).status;
         require(status==429,"Rate limit missing");

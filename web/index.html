@@ -4,7 +4,7 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light"><title>FileDock · 资料港</title>
   <link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css">
-  <script defer src="/hash.js"></script><script defer src="/app.js"></script>
+  <script defer src="/hash.js"></script><script defer src="/client.js"></script><script defer src="/uploader.js"></script><script defer src="/app.js"></script>
 </head>
 <body>
 <svg class="symbols" aria-hidden="true"><defs>
@@ -30,24 +30,25 @@
       <div class="storage-title">个人空间 <span id="storage-label">0 B / 2 GiB</span></div>
       <progress id="storage-progress" value="0" max="2147483648" aria-label="已使用空间"></progress>
       <p class="storage-note" id="storage-note">让资料有序，让寻找简单。</p>
-      <div class="local-status"><i></i>本机服务已连接 <span>v0.1</span></div>
+      <div class="local-status"><i></i><span id="connection-label">本机服务已连接</span> <span>v0.2</span></div>
     </div>
   </aside>
   <main>
     <header class="topbar"><div class="breadcrumb">我的工作空间 <span>/</span> <b id="crumb">全部资料</b></div><div class="account"><span class="avatar" id="avatar">F</span><span id="username"></span><button id="logout" class="text-button">退出</button></div></header>
     <section class="content">
-      <div class="page-heading"><div><div class="eyebrow">A PLACE FOR YOUR IDEAS</div><h1 id="page-title">每一份资料，都有位置。</h1><p id="page-subtitle">收好文档、代码与灵感，下次需要时轻松找到。</p></div><button id="choose-top" class="primary"><svg><use href="#i-up"/></svg>上传资料</button></div>
+      <div class="page-heading"><div><div class="eyebrow">A PLACE FOR YOUR IDEAS</div><h1 id="page-title">每一份资料，都有位置。</h1><p id="page-subtitle">收好文档、代码与灵感，下次需要时轻松找到。</p></div><div class="header-actions"><button id="refresh" class="secondary" type="button">刷新</button><button id="choose-top" class="primary"><svg><use href="#i-up"/></svg>上传资料</button></div></div>
       <section class="stats" aria-label="空间概况">
         <article><span class="stat-icon"><svg><use href="#i-folder"/></svg></span><div><span>已归档资料</span><strong id="stat-files">0 <small>份</small></strong></div></article>
         <article><span class="stat-icon sand"><svg><use href="#i-file"/></svg></span><div><span>已使用空间</span><strong id="stat-size">0 <small>B</small></strong></div></article>
         <article><span class="stat-icon blue"><svg><use href="#i-link"/></svg></span><div><span>有效分享</span><strong id="stat-shares">0 <small>个</small></strong></div></article>
       </section>
+      <p class="scope-note"><svg><use href="#i-link"/></svg>当前为本机空间，分享链接仅能在这台电脑上打开。</p>
       <section id="files-view">
         <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="选择或拖入文件上传"><div class="drop-art"><svg><use href="#i-up"/></svg><span>+</span></div><div><h2>把资料放在这里</h2><p>拖入文件，或<span class="inline-link">点击选择</span>。支持暂停后继续，单个文件最大 512 MiB。</p></div><span class="drop-tag"><svg><use href="#i-check"/></svg>上传完成自动校验</span></div>
-        <div class="section-heading"><div><h2>我的资料 <span id="file-total" class="count-pill">0</span></h2><p>只有你能查看，分享后可通过链接下载。</p></div><label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="搜索资料名称" aria-label="搜索资料名称"></label></div>
+        <div class="section-heading"><div><h2>我的资料 <span id="file-total" class="count-pill">0</span></h2><p>只有你能查看，分享后可通过链接下载。</p></div><div class="file-tools"><label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="搜索资料名称" aria-label="搜索资料名称"></label><select id="type-filter" aria-label="文件类型"><option value="all">所有类型</option><option value="document">文档</option><option value="image">图片</option><option value="code">代码</option><option value="other">其他</option></select><select id="file-sort" aria-label="资料排序"><option value="newest">最近添加</option><option value="name">名称 A–Z</option><option value="size">文件最大</option></select></div></div>
         <div class="table-wrap"><table><thead><tr><th>名称</th><th>大小</th><th>添加时间</th><th class="right">操作</th></tr></thead><tbody id="file-list"></tbody></table><div id="empty-files" class="empty"><div class="empty-icon"><svg><use href="#i-folder"/></svg></div><h3>从第一份资料开始</h3><p>上传一份文档或代码，让这里成为你的资料小站。</p></div></div>
       </section>
-      <section id="uploads-view" hidden><div class="section-heading"><div><h2>传输任务</h2><p>关闭页面或服务后，重新选择同一份文件即可继续。</p></div><button class="secondary" id="choose-upload">选择文件</button></div><div id="upload-list" class="task-list"></div></section>
+      <section id="uploads-view" hidden><div class="section-heading"><div><h2>传输任务</h2><p>关闭页面或服务后，重新选择同一份文件即可继续。</p></div><button class="secondary" id="choose-upload">选择文件</button></div><div class="transfer-toolbar"><span id="upload-summary" aria-live="polite">0 个进行中 · 0 个待继续</span><div><button id="pause-all" class="secondary" type="button">全部暂停</button><button id="resume-all" class="secondary" type="button">继续可恢复任务</button><button id="clear-completed" class="text-button" type="button">清除已完成记录</button></div></div><div id="upload-list" class="task-list"></div></section>
       <section id="shares-view" hidden><div class="section-heading"><div><h2>正在分享</h2><p>分享链接到期后自动失效，也可随时撤销。</p></div></div><div id="share-list" class="list-panel"></div></section>
       <section id="activity-view" hidden><div class="section-heading"><div><h2>最近活动</h2><p>查看最近 50 条归档、分享与文件变更记录。</p></div></div><div id="activity-list" class="list-panel"></div></section>
       <footer>FileDock <span>·</span> 为资料留一处安静的港湾 <span class="footer-right">个人空间 / 本机运行</span></footer>
@@ -56,9 +57,9 @@
 </div>
 <section id="auth-view" class="auth-view" hidden>
   <div class="auth-story"><div class="brand"><span class="brand-mark"><svg><use href="#i-folder"/></svg></span><span>FileDock<small>资 料 港</small></span></div><div class="story-body"><div class="eyebrow">KEEP WHAT MATTERS</div><h1>收好资料。<br>留住灵感。</h1><p>课程文档、实验代码、阅读笔记。<br>为每一次积累，留一个好找的位置。</p><div class="paper-stack"><div></div><div></div><div><svg><use href="#i-file"/></svg><span>我的下一份灵感</span><i></i><i></i><i></i></div></div></div><span class="story-foot">YOUR PERSONAL FILE SPACE</span></div>
-  <div class="auth-form-wrap"><form id="auth-form"><span class="tiny-label">欢迎来到资料港</span><h2 id="auth-title">登录你的空间</h2><p id="auth-intro">资料与传输进度，会在这里等你。</p><div class="auth-tabs"><button type="button" id="tab-login" class="selected">登录</button><button type="button" id="tab-register">创建账号</button></div><label>用户名<input id="auth-user" autocomplete="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_]{3,32}" placeholder="3–32 位字母、数字或下划线" required></label><label>密码<input id="auth-password" type="password" autocomplete="current-password" minlength="8" maxlength="128" placeholder="至少 8 位" required></label><p id="auth-error" class="error" role="alert"></p><button id="auth-submit" class="primary wide" type="submit">登录空间 <span>→</span></button><p class="auth-note">账号在当前服务中创建，资料保存在本机。<br>首次使用，请先创建账号。</p></form></div>
+  <div class="auth-form-wrap"><form id="auth-form"><span class="tiny-label">欢迎来到资料港</span><h2 id="auth-title">登录你的空间</h2><p id="auth-intro">资料与传输进度，会在这里等你。</p><div class="auth-tabs"><button type="button" id="tab-login" class="selected">登录</button><button type="button" id="tab-register">创建账号</button></div><label>用户名<input id="auth-user" autocomplete="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_]{3,32}" placeholder="3–32 位字母、数字或下划线" required></label><label>密码<input id="auth-password" type="password" autocomplete="current-password" minlength="8" maxlength="128" placeholder="至少 8 位" required></label><p id="auth-error" class="error" role="alert"></p><button id="retry-connection" class="secondary wide" type="button" hidden>重新连接服务</button><button id="auth-submit" class="primary wide" type="submit">登录空间 <span>→</span></button><p class="auth-note">账号在当前服务中创建，资料保存在本机。<br>首次使用，请先创建账号。</p></form></div>
 </section>
-<section id="public-view" class="public-view" hidden><a class="brand" href="/"><span class="brand-mark"><svg><use href="#i-folder"/></svg></span><span>FileDock<small>资 料 港</small></span></a><article class="public-card"><span class="tiny-label">有人向你分享了一份资料</span><div class="empty-icon"><svg><use href="#i-file"/></svg></div><h1 id="public-name">正在读取分享…</h1><p id="public-info"></p><a id="public-download" class="primary" hidden>下载文件</a><p id="public-hash" class="hash-text"></p><p class="auth-note">文件通过下载交付，请自行确认内容来源。</p></article></section>
+<section id="public-view" class="public-view" hidden><a class="brand" href="/"><span class="brand-mark"><svg><use href="#i-folder"/></svg></span><span>FileDock<small>资 料 港</small></span></a><article class="public-card"><span class="tiny-label">有人向你分享了一份资料</span><div class="empty-icon"><svg><use href="#i-file"/></svg></div><h1 id="public-name">正在读取分享…</h1><p id="public-info"></p><a id="public-download" class="primary" hidden>下载文件</a><p id="public-hash" class="hash-text"></p><p class="auth-note">本机分享仅限在运行 FileDock 的这台电脑上使用。请确认文件来源。</p></article></section>
 <input type="file" id="file-picker" multiple hidden>
 <div id="transfer-mini" class="transfer-mini" hidden><div><b id="mini-name"></b><small id="mini-status"></small></div><progress id="mini-progress" max="100" value="0" aria-label="当前传输进度"></progress><button id="mini-open" class="text-button">查看任务 →</button></div>
 <dialog id="modal"><form id="modal-form"><div class="modal-heading"><h2 id="modal-title"></h2><button type="button" id="modal-close" class="icon-close" aria-label="关闭">×</button></div><p id="modal-description"></p><label id="modal-field-label"><span id="modal-label"></span><input id="modal-input"></label><p id="modal-error" class="error" role="alert"></p><div class="modal-actions"><button type="button" id="modal-cancel" class="secondary">取消</button><button type="submit" id="modal-submit" class="primary">确定</button></div></form></dialog>

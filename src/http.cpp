@@ -161,7 +161,7 @@ Response file_response(const Request& req, const fs::path& path, const std::stri
 }
 HttpServer::~HttpServer() { stop(); }
 void HttpServer::stop() { running = false; }
-bool HttpServer::listen(int port, const std::function<Response(const Request&)>& handler) {
+bool HttpServer::listen(int port, const std::function<Response(const Request&)>& handler, const std::function<void()>& on_ready) {
     WSADATA data{}; if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return false;
     listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); if (listener == INVALID_SOCKET) { WSACleanup(); return false; }
     BOOL exclusive = TRUE; setsockopt(listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
@@ -183,6 +183,7 @@ bool HttpServer::listen(int port, const std::function<Response(const Request&)>&
             shutdown(client, SD_SEND); closesocket(client);
         }
     });
+    if (on_ready) on_ready();
     while (running) {
         fd_set readfds; FD_ZERO(&readfds); FD_SET(listener, &readfds); timeval wait{0, 200000};
         if (select(0, &readfds, nullptr, nullptr, &wait) <= 0) continue;

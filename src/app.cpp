@@ -210,15 +210,25 @@ public:
     Response handle(const Request& req) {
         ++request_count; guard(req);
         bool get = req.method == "GET" || req.method == "HEAD";
-        if (get && (req.path == "/" || req.path.substr(0, 3) == "/s/" || req.path == "/app.js" || req.path == "/style.css" || req.path == "/hash.js")) {
-            std::string name = req.path == "/app.js" ? "app.js" : req.path == "/style.css" ? "style.css" : req.path == "/hash.js" ? "hash.js" : "index.html";
+        const std::map<std::string, std::string> assets{
+            {"/app.js", "app.js"}, {"/style.css", "style.css"}, {"/hash.js", "hash.js"},
+            {"/client.js", "client.js"}, {"/uploader.js", "uploader.js"}, {"/hash-worker.js", "hash-worker.js"}
+        };
+        if (get && (req.path == "/" || req.path.substr(0, 3) == "/s/" || assets.count(req.path))) {
+            std::string name = assets.count(req.path) ? assets.at(req.path) : "index.html";
             std::ifstream file(config.web / name, std::ios::binary);
             if (!file) throw ApiError(404, "界面文件缺失，请重新构建项目");
             Response res; res.body = std::string(std::istreambuf_iterator<char>(file), {});
             res.headers["Content-Type"] = name == "style.css" ? "text/css; charset=utf-8" : name == "index.html" ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8";
             return res;
         }
-        if (get && req.path == "/api/health") return Response(Json::object({{"status", "ok"}, {"version", "0.1.0"}, {"requests", request_count.load()}, {"chunk_bytes", CHUNK_BYTES}, {"max_file_bytes", MAX_FILE_BYTES}, {"quota_bytes", QUOTA_BYTES}}));
+        if (get && req.path == "/api/health") {
+            Db connection(database());
+            bool setup = connection.query("SELECT id FROM users LIMIT 1").empty();
+            return Response(Json::object({{"status", "ok"}, {"service", "filedock"}, {"version", "0.2.0"},
+                {"setup_required", setup}, {"share_scope", "local"}, {"requests", request_count.load()},
+                {"chunk_bytes", CHUNK_BYTES}, {"max_file_bytes", MAX_FILE_BYTES}, {"quota_bytes", QUOTA_BYTES}}));
+        }
         Db db(database());
         if (req.method == "POST" && req.path == "/api/register") return authenticate(db, req, true);
         if (req.method == "POST" && req.path == "/api/login") return authenticate(db, req, false);
@@ -277,6 +287,16 @@ public:
                     audit(db, uid, "share", f.at("name").str()); tx.commit();
                     return Response(Json::object({{"id", share_id}, {"url", "/s/" + token}, {"expires_at", now() + hours * 3600}}), 201);
                 }
+            }
+            if (p[1] == "shares" && p.size() == 4 && p[3] == "rotate" && req.method == "POST") {
+                Transaction tx(db);
+                auto rows = db.query("SELECT s.expires_at,f.name FROM shares s JOIN files f ON f.id=s.file_id WHERE s.id=? AND s.user_id=? AND s.expires_at>?", {id, uid, now()});
+                if (rows.empty()) throw ApiError(404, "分享不存在、已过期或无权操作");
+                auto token = random_hex(32);
+                db.execute("UPDATE shares SET token_hash=? WHERE id=? AND user_id=?", {sha256(token), id, uid});
+                audit(db, uid, "share_rotate", rows[0].at("name").str());
+                tx.commit();
+                return Response(Json::object({{"id", id}, {"url", "/s/" + token}, {"expires_at", rows[0].at("expires_at")}}));
             }
             if (p[1] == "shares" && p.size() == 3 && req.method == "DELETE") {
                 if (db.execute("DELETE FROM shares WHERE id=? AND user_id=?", {id, uid}) == 0) throw ApiError(404, "分享不存在或无权操作");

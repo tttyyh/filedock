@@ -285,6 +285,35 @@ class FileDockTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"already in use", result.stderr)
 
+    def test_21_link_rotation_preserves_expiry_and_checks_owner(self):
+        f = self.put_file(b"rotating-share")
+        _, original, _ = self.alice.request("POST", "/api/files/" + f["id"] + "/shares", {"hours": 1})
+        path = "/api/shares/" + original["id"] + "/rotate"
+        self.assertEqual(self.bob.request("POST", path)[0], 404)
+        self.assertEqual(Client(self.port).request("POST", path)[0], 401)
+        status, renewed, _ = self.alice.request("POST", path)
+        self.assertEqual(status, 200)
+        self.assertEqual(renewed["expires_at"], original["expires_at"])
+        visitor = Client(self.port)
+        self.assertEqual(visitor.request("GET", "/api/shared/" + original["url"].split("/")[-1])[0], 404)
+        self.assertEqual(visitor.request("GET", "/api/shared/" + renewed["url"].split("/")[-1] + "/download")[1], b"rotating-share")
+        with closing(sqlite3.connect(self.data / "filedock.sqlite3")) as db, db:
+            db.execute("UPDATE shares SET expires_at=0 WHERE id=?", (original["id"],))
+        self.assertEqual(self.alice.request("POST", path)[0], 404)
+
+    def test_22_browser_assets_and_service_identity(self):
+        visitor = Client(self.port)
+        status, health, _ = visitor.request("GET", "/api/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["service"], "filedock")
+        self.assertEqual(health["share_scope"], "local")
+        self.assertFalse(health["setup_required"])
+        for path in ["/client.js", "/uploader.js", "/hash-worker.js"]:
+            status, content, headers = visitor.request("GET", path)
+            self.assertEqual(status, 200)
+            self.assertTrue(content)
+            self.assertIn("javascript", headers["Content-Type"])
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, required=True)
