@@ -8,7 +8,7 @@
 
 ## 本项目的准备
 
-代码、README、接口、架构、学习说明和测试放在同一目录。.gitignore 排除运行数据、SQLite、构建产物、日志和环境文件。GitHub Actions 配置已准备，尚未在云端执行。
+代码、README、接口、架构、学习说明和测试放在同一目录。.gitignore 排除运行数据、SQLite、构建产物、日志和环境文件。GitHub Actions 已通过 Windows 构建、业务场景、真实 HTTP 集成与哈希对照测试。
 
 项目主仓库：https://github.com/tttyyh/filedock 。下面保留首次发布和后续同步的操作参考。
 

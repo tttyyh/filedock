@@ -15,9 +15,13 @@
     "exit_code": 0
   },
   "http_integration": {
-    "status": "blocked",
-    "tests_run": 0,
-    "reason": "Execution environment denied loopback client sockets with WinError 10013. The server process started, but the HTTP suite could not connect."
+    "status": "passed",
+    "tests_run": 20,
+    "failures": 0,
+    "errors": 0,
+    "environment": "GitHub Actions windows-2022",
+    "run_url": "https://github.com/tttyyh/filedock/actions/runs/46400600897",
+    "tested_commit": "020334858e2cf907c899f09b7cbd337917895792"
   },
   "browser_end_to_end": {
     "status": "blocked",
@@ -27,7 +31,9 @@
     "passed": true,
     "compiler": "MSVC 19.42",
     "configuration": "Release x64",
-    "windows_sdk": "10.0.22621.0"
+    "windows_sdk": "10.0.22621.0",
+    "cloud_compiler": "MSVC 19.44",
+    "cloud_windows_sdk": "10.0.26100.0"
   },
   "final_offline_script": {
     "passed": true,
@@ -39,5 +45,19 @@
   "static_assets": {
     "html_ids": "unique",
     "local_assets": "present"
+  },
+  "local_http_attempt": {
+    "status": "blocked",
+    "tests_run": 0,
+    "reason": "Execution environment denied loopback client sockets with WinError 10013. The server process started, but the HTTP suite could not connect."
+  },
+  "github_actions": {
+    "status": "passed",
+    "run_id": 46400600897,
+    "url": "https://github.com/tttyyh/filedock/actions/runs/46400600897",
+    "tested_commit": "020334858e2cf907c899f09b7cbd337917895792",
+    "service_scenarios": 22,
+    "http_scenarios": 20,
+    "hash_reference_comparisons": 108
   }
 }

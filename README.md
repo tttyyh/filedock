@@ -42,7 +42,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run.ps1 -Port 8790
 - 当前服务端使用 Winsock、Windows CNG 和系统 SQLite，支持 Windows；Linux 移植是后续任务。
 - HTTP 层是学习用途的有限实现：HTTP/1.0、HTTP/1.1、Content-Length、每个响应后关闭连接。不支持请求 Transfer-Encoding、TLS 或 HTTP/2。
 - 文件夹、多端自动同步、回收站、版本历史尚未实现。删除资料前请确认。
-- 尚未获得完整 HTTP／浏览器端到端验证结果，也没有可对外声称的吞吐量、并发容量或性能提升数字。具体结果见 [验证记录](docs/VALIDATION.md)。
+- GitHub Actions 已通过 Windows 构建、22 个业务场景、20 个真实 HTTP 场景和 108 组哈希对照。浏览器界面端到端、吞吐量与延迟测试仍待补充。具体结果见 [验证记录](docs/VALIDATION.md)。
 
 ## 项目结构
 
