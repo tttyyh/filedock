@@ -2,8 +2,8 @@
   "service": {
     "passed": true,
     "exit_code": 0,
-    "passed_scenarios": 33,
-    "total_scenarios": 33
+    "passed_scenarios": 44,
+    "total_scenarios": 44
   },
   "browser_hash": {
     "passed": true,
@@ -16,16 +16,16 @@
   },
   "http_integration": {
     "status": "passed",
-    "tests_run": 25,
+    "tests_run": 30,
     "failures": 0,
     "errors": 0,
     "environment": "GitHub Actions windows-2022",
-    "run_url": "https://github.com/tttyyh/filedock/actions/runs/46415792554",
-    "tested_commit": "4bba8d5cfca1d6dec8eddb116a9c2cda6ffac7d4"
+    "run_url": "https://github.com/tttyyh/filedock/actions/runs/46424606135",
+    "tested_commit": "68933b768763d34908324e92c19fc3be0659218e"
   },
   "browser_end_to_end": {
     "status": "passed",
-    "tests_run": 14,
+    "tests_run": 19,
     "failures": 0,
     "environment": "GitHub Actions windows-2022, Chromium via Playwright 1.57.0",
     "desktop_viewport": {
@@ -36,8 +36,8 @@
       "width": 390,
       "height": 844
     },
-    "run_url": "https://github.com/tttyyh/filedock/actions/runs/46415792554",
-    "tested_commit": "4bba8d5cfca1d6dec8eddb116a9c2cda6ffac7d4",
+    "run_url": "https://github.com/tttyyh/filedock/actions/runs/46424606135",
+    "tested_commit": "68933b768763d34908324e92c19fc3be0659218e",
     "artifact": "browser-evidence",
     "artifact_retention_days": 7
   },
@@ -60,16 +60,16 @@
   },
   "github_actions": {
     "status": "passed",
-    "run_id": 46415792554,
-    "url": "https://github.com/tttyyh/filedock/actions/runs/46415792554",
-    "tested_commit": "4bba8d5cfca1d6dec8eddb116a9c2cda6ffac7d4",
-    "service_scenarios": 33,
-    "http_scenarios": 25,
+    "run_id": 46424606135,
+    "url": "https://github.com/tttyyh/filedock/actions/runs/46424606135",
+    "tested_commit": "68933b768763d34908324e92c19fc3be0659218e",
+    "service_scenarios": 44,
+    "http_scenarios": 30,
     "hash_reference_comparisons": 108,
-    "browser_scenarios": 14,
+    "browser_scenarios": 19,
     "http_lifecycle_scenarios": 4
   },
-  "version": "0.2.0",
+  "version": "0.3.0",
   "verified_date": "2026-11-30",
   "automatic_browser_open": {
     "status": "not_manually_observed",
@@ -85,8 +85,8 @@
     "request_timeout_default_ms": 15000,
     "shutdown_fixture_connections": 32,
     "shutdown_assertion_ms": 2500,
-    "run_url": "https://github.com/tttyyh/filedock/actions/runs/46415792554",
-    "tested_commit": "4bba8d5cfca1d6dec8eddb116a9c2cda6ffac7d4"
+    "run_url": "https://github.com/tttyyh/filedock/actions/runs/46424606135",
+    "tested_commit": "68933b768763d34908324e92c19fc3be0659218e"
   },
   "fault_injection": {
     "sqlite_write_abort": "passed",
@@ -95,5 +95,24 @@
     "physical_disk_full": "not_run",
     "power_loss": "not_run",
     "database_corruption": "not_run"
+  },
+  "schema_version": 2,
+  "recycle_bin": {
+    "status": "passed",
+    "soft_delete": true,
+    "restore_hash_verification": true,
+    "trash_counts_toward_quota": true,
+    "old_shares_remain_revoked": true,
+    "snapshot_scoped_clear": true,
+    "lost_clear_acknowledgement_retry": true,
+    "legacy_service_delete_gating": true
+  },
+  "schema_migration": {
+    "from": 1,
+    "to": 2,
+    "files_and_sessions_preserved": "passed",
+    "failure_rolls_back": "passed",
+    "future_version_rejected": "passed",
+    "downgrade_supported": false
   }
 }
