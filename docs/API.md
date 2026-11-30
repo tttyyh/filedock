@@ -1,4 +1,4 @@
-# API v0.1
+# API v0.2
 
 默认地址 `http://127.0.0.1:8787`。JSON 请求使用 `Content-Type: application/json`；错误返回 `{"error":"说明"}`。会话通过 `fd_token` Cookie 传递。除健康检查、注册登录、分享读取和界面资源外，其余接口需要登录。
 
@@ -6,7 +6,7 @@
 
 | 方法 | 路径 | 请求或用途 |
 |---|---|---|
-| GET | `/api/health` | 版本、请求数、分块与容量限制 |
+| GET | `/api/health` | service、version、setup_required、share_scope、请求数及容量限制 |
 | POST | `/api/register` | `{"username":"student","password":"your-password"}` |
 | POST | `/api/login` | 同上 |
 | POST | `/api/logout` | 使当前会话失效 |
@@ -19,6 +19,8 @@
 | GET | `/api/audit` | 当前账号最近 50 条记录 |
 
 用户名为 3–32 位 ASCII 字母、数字或下划线；密码为 8–128 UTF-8 字节。登录和注册共享本机服务级别的每分钟 30 次限制。
+
+健康检查的 `service` 为 `"filedock"`，`version` 为 `"0.2.0"`；`setup_required` 表示服务中尚无账号，`share_scope` 当前固定为 `"local"`。
 
 ## 分块上传
 
@@ -60,10 +62,13 @@ Content-Length: 当前块长度
 |---|---|---|
 | POST | `/api/files/{id}/shares` | `{"hours":24}`，范围 1–168；返回 id、相对 url 和 expires_at |
 | GET | `/api/shares` | 当前账号有效分享，明文 token 不再返回 |
+| POST | `/api/shares/{id}/rotate` | 为自己的有效分享生成新凭证；返回 id、相对 url 和原 expires_at |
 | DELETE | `/api/shares/{id}` | 撤销自己的分享 |
 | GET | `/api/shared/{token}` | 不登录读取有效分享的资料信息 |
 | GET / HEAD | `/api/shared/{token}/download` | 不登录下载有效分享 |
 | GET | `/s/{token}` | 分享下载页面 |
+
+重新生成分享凭证不会延长到期时间，旧链接立即失效；已过期分享不能通过此接口恢复，非所有者请求返回 404。数据库仍只保存凭证哈希。
 
 当前只支持回环地址，分享 URL 不是公网链接。查不到或不属于当前账号的资料／任务返回 404。
 

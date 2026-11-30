@@ -8,7 +8,7 @@
 
 ## 本项目的准备
 
-代码、README、接口、架构、学习说明和测试放在同一目录。.gitignore 排除运行数据、SQLite、构建产物、日志和环境文件。GitHub Actions 已通过 Windows 构建、业务场景、真实 HTTP 集成与哈希对照测试。
+代码、README、接口、架构、学习说明和测试放在同一目录。.gitignore 排除运行数据、SQLite、构建产物、日志和环境文件。GitHub Actions 已通过 Windows 构建、23 个业务场景、22 个真实 HTTP 场景、108 组哈希对照与 10 个 Chromium 界面场景。完整记录见 [验证结果](VALIDATION.md)。
 
 项目主仓库：https://github.com/tttyyh/filedock 。下面保留首次发布和后续同步的操作参考。
 
@@ -54,7 +54,7 @@ git push -u gitee main
 
 ## 求职展示前
 
-1. 在普通终端跑完整测试，补充 HTTP 和浏览器验证结果。
+1. 复现完整测试，并检查当前提交的 GitHub Actions 结果；浏览器测试需额外运行 scripts/browser-test.ps1。
 2. 添加由自己实际运行获得的截图或简短演示。
 3. 记录几次独立实现、修复或优化。
 4. 核对没有提交个人资料、账号信息或测试数据库。

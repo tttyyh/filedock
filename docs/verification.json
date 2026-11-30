@@ -2,8 +2,8 @@
   "service": {
     "passed": true,
     "exit_code": 0,
-    "passed_scenarios": 22,
-    "total_scenarios": 22
+    "passed_scenarios": 23,
+    "total_scenarios": 23
   },
   "browser_hash": {
     "passed": true,
@@ -16,16 +16,30 @@
   },
   "http_integration": {
     "status": "passed",
-    "tests_run": 20,
+    "tests_run": 22,
     "failures": 0,
     "errors": 0,
     "environment": "GitHub Actions windows-2022",
-    "run_url": "https://github.com/tttyyh/filedock/actions/runs/46400600897",
-    "tested_commit": "020334858e2cf907c899f09b7cbd337917895792"
+    "run_url": "https://github.com/tttyyh/filedock/actions/runs/46411867319",
+    "tested_commit": "ab6e53f69ae9c4b54482e6c584a62276d276f0e6"
   },
   "browser_end_to_end": {
-    "status": "blocked",
-    "reason": "Local preview connection timed out in the current environment."
+    "status": "passed",
+    "tests_run": 10,
+    "failures": 0,
+    "environment": "GitHub Actions windows-2022, Chromium via Playwright 1.57.0",
+    "desktop_viewport": {
+      "width": 1365,
+      "height": 900
+    },
+    "mobile_viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "run_url": "https://github.com/tttyyh/filedock/actions/runs/46411867319",
+    "tested_commit": "ab6e53f69ae9c4b54482e6c584a62276d276f0e6",
+    "artifact": "browser-evidence",
+    "artifact_retention_days": 7
   },
   "build": {
     "passed": true,
@@ -34,13 +48,6 @@
     "windows_sdk": "10.0.22621.0",
     "cloud_compiler": "MSVC 19.44",
     "cloud_windows_sdk": "10.0.26100.0"
-  },
-  "final_offline_script": {
-    "passed": true,
-    "command": "scripts/test.ps1 -Offline",
-    "service_scenarios": "22/22",
-    "hash_reference_comparisons": 108,
-    "javascript_syntax": "passed"
   },
   "static_assets": {
     "html_ids": "unique",
@@ -53,11 +60,22 @@
   },
   "github_actions": {
     "status": "passed",
-    "run_id": 46400600897,
-    "url": "https://github.com/tttyyh/filedock/actions/runs/46400600897",
-    "tested_commit": "020334858e2cf907c899f09b7cbd337917895792",
-    "service_scenarios": 22,
-    "http_scenarios": 20,
-    "hash_reference_comparisons": 108
+    "run_id": 46411867319,
+    "url": "https://github.com/tttyyh/filedock/actions/runs/46411867319",
+    "tested_commit": "ab6e53f69ae9c4b54482e6c584a62276d276f0e6",
+    "service_scenarios": 23,
+    "http_scenarios": 22,
+    "hash_reference_comparisons": 108,
+    "browser_scenarios": 10
+  },
+  "version": "0.2.0",
+  "verified_date": "2026-11-30",
+  "automatic_browser_open": {
+    "status": "not_manually_observed",
+    "compiled": true,
+    "cli_option": "--open-browser"
+  },
+  "performance_benchmark": {
+    "status": "not_run"
   }
 }
