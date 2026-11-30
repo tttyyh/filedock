@@ -3,6 +3,7 @@ Starts an isolated server and stores test data in a temporary directory.
 """
 import argparse
 import concurrent.futures
+from contextlib import closing
 import hashlib
 import http.client
 import json
@@ -57,12 +58,7 @@ class FileDockTests(unittest.TestCase):
             probe.bind(("127.0.0.1", 0))
             cls.port = probe.getsockname()[1]
         cls.server = None
-        try:
-            cls.start()
-        except Exception:
-            cls.stop()
-            cls.temp.cleanup()
-            raise
+        cls.start()
         cls.alice, cls.bob = Client(cls.port), Client(cls.port)
         for client, name in [(cls.alice, "alice"), (cls.bob, "bob")]:
             status, data, _ = client.request("POST", "/api/register", {"username": name, "password": "test-password-123"})
@@ -94,10 +90,6 @@ class FileDockTests(unittest.TestCase):
             cls.server.wait(timeout=15)
         if cls.log and not cls.log.closed:
             cls.log.close()
-    @classmethod
-    def tearDownClass(cls):
-        cls.stop()
-        cls.temp.cleanup()
     def init(self, content, name="test-file.bin", client=None, expected_hash=None):
         client = client or self.alice
         status, meta, _ = client.request("POST", "/api/uploads", {"name": name, "size": len(content), "sha256": expected_hash or hashlib.sha256(content).hexdigest()})
@@ -187,7 +179,7 @@ class FileDockTests(unittest.TestCase):
         self.assertEqual(self.alice.request("DELETE", "/api/shares/" + share["id"])[0], 200)
         self.assertEqual(visitor.request("GET", "/api/shared/" + token)[0], 404)
         _, share, _ = self.alice.request("POST", "/api/files/" + f["id"] + "/shares", {"hours": 1})
-        with sqlite3.connect(self.data / "filedock.sqlite3") as db:
+        with closing(sqlite3.connect(self.data / "filedock.sqlite3")) as db, db:
             db.execute("UPDATE shares SET expires_at=0 WHERE id=?", (share["id"],))
         self.assertEqual(visitor.request("GET", "/api/shared/" + share["url"].split("/")[-1])[0], 404)
     def test_09_range_and_head_download(self):
@@ -282,7 +274,7 @@ class FileDockTests(unittest.TestCase):
         for raw in [b'{"username":"alice","username":"bob","password":"password"}', b'{"username":"alice","password":"\\ud800"}', b'{"size":1.5}', b'{"a":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}', b'{"username":"\xff"}']:
             self.assertEqual(Client(self.port).request("POST", "/api/login", raw=raw, headers={"Content-Type": "application/json"})[0], 400)
     def test_19_password_and_tokens_are_not_stored_in_plaintext(self):
-        with sqlite3.connect(self.data / "filedock.sqlite3") as db:
+        with closing(sqlite3.connect(self.data / "filedock.sqlite3")) as db, db:
             row = db.execute("SELECT salt,password_hash FROM users WHERE username='alice'").fetchone()
             self.assertEqual(row[1], hashlib.pbkdf2_hmac("sha256", b"test-password-123", row[0].encode(), 210000).hex())
             token = self.alice.cookie.split("=", 1)[1]
