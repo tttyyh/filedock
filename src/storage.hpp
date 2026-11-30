@@ -1,5 +1,9 @@
 #pragma once
 #include "http.hpp"
+// SDK 10.0.26100 references this alias outside its NTDDI version guard.
+// Repeating SQLite's identical public typedef is valid C++ and also supports
+// older SDKs that predate the alias. https://sqlite.org/c3ref/filename.html
+typedef const char* sqlite3_filename;
 #include <winsqlite/winsqlite3.h>
 #include <bcrypt.h>
 #include <initializer_list>
