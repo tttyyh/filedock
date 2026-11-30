@@ -94,18 +94,27 @@ Json::Array Db::query(const std::string& sql, std::initializer_list<Json> args) 
 }
 int Db::execute(const std::string& sql, std::initializer_list<Json> args) { query(sql, args); return sqlite3_changes(db); }
 void Db::initialize() {
+    auto version = query("PRAGMA user_version")[0].at("user_version").integer();
+    if (version > 2) throw std::runtime_error("Database schema is newer than this FileDock version");
     execute("PRAGMA journal_mode=WAL");
+    Transaction migration(*this);
     execute("CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT NOT NULL UNIQUE,salt TEXT NOT NULL,password_hash TEXT NOT NULL,created_at INTEGER NOT NULL)");
     execute("CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires_at INTEGER NOT NULL)");
     execute("CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),name TEXT NOT NULL,size INTEGER NOT NULL CHECK(size>=0),sha256 TEXT NOT NULL,created_at INTEGER NOT NULL)");
     execute("CREATE TABLE IF NOT EXISTS uploads(id TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),name TEXT NOT NULL,size INTEGER NOT NULL CHECK(size>=0),sha256 TEXT NOT NULL,offset INTEGER NOT NULL DEFAULT 0,completed INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)");
     execute("CREATE TABLE IF NOT EXISTS shares(id TEXT PRIMARY KEY,token_hash TEXT UNIQUE NOT NULL,file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id),expires_at INTEGER NOT NULL,created_at INTEGER NOT NULL)");
     execute("CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),action TEXT NOT NULL,detail TEXT NOT NULL,created_at INTEGER NOT NULL)");
+    bool has_deleted_at = false;
+    for (auto& column : query("PRAGMA table_info(files)"))
+        if (column.at("name").str() == "deleted_at") has_deleted_at = true;
+    if (!has_deleted_at) execute("ALTER TABLE files ADD COLUMN deleted_at INTEGER");
+    execute("CREATE INDEX IF NOT EXISTS files_trash_owner ON files(user_id,deleted_at)");
     execute("CREATE INDEX IF NOT EXISTS files_owner ON files(user_id,created_at)");
     execute("CREATE INDEX IF NOT EXISTS uploads_owner ON uploads(user_id,completed)");
     execute("CREATE INDEX IF NOT EXISTS audit_owner ON audit(user_id,id)");
     execute("DELETE FROM sessions WHERE expires_at<=?", {now()});
     execute("DELETE FROM shares WHERE expires_at<=?", {now()});
-    execute("PRAGMA user_version=1");
+    execute("PRAGMA user_version=2");
+    migration.commit();
 }
 }

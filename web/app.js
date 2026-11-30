@@ -3,7 +3,7 @@
   const $ = id => document.getElementById(id);
   const transport = new FileDockApi();
   const accountChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("filedock-account") : null;
-  const state = {user: null, epoch: 0, view: "files", files: [], remote: [], fileRequest: 0, refreshRequest: 0, resumeTarget: null};
+  const state = {user: null, epoch: 0, view: "files", files: [], remote: [], fileRequest: 0, refreshRequest: 0, resumeTarget: null, trash: [], trashRequest: 0, trashEnabled: false};
   let register = false, toastTimer, searchTimer, modalSerial = 0;
   const queue = new FileDockUploadQueue({
     request: api,
@@ -70,11 +70,11 @@
     };
   }
   function clearUserState() {
-    ++state.epoch; ++state.fileRequest; ++state.refreshRequest;
-    state.user = null; state.remote = []; state.files = []; state.resumeTarget = null;
+    ++state.epoch; ++state.fileRequest; ++state.refreshRequest; ++state.trashRequest;
+    state.user = null; state.remote = []; state.files = []; state.trash = []; state.resumeTarget = null;
     clearTimeout(searchTimer);
     queue.reset();
-    $("file-list").replaceChildren(); $("share-list").replaceChildren(); $("activity-list").replaceChildren();
+    $("file-list").replaceChildren(); $("share-list").replaceChildren(); $("activity-list").replaceChildren(); $("trash-list").replaceChildren();
     $("search").value = ""; $("type-filter").value = "all"; $("file-sort").value = "newest";
     $("modal").close(); ++modalSerial;
     $("transfer-mini").hidden = true;
@@ -125,19 +125,21 @@
     finally {$("logout").disabled = false;}
   });
   function setView(view) {
+    if (view === "trash" && !state.trashEnabled) {toast("请重启 FileDock 服务以使用回收站。"); return;}
     state.view = view;
-    for (const name of ["files", "uploads", "shares", "activity"]) $(name + "-view").hidden = name !== view;
+    for (const name of ["files", "uploads", "shares", "activity", "trash"]) $(name + "-view").hidden = name !== view;
     document.querySelectorAll(".nav").forEach(n => n.classList.toggle("active", n.dataset.view === view));
     const titles = {files: "每一份资料，都有位置。", uploads: "每一次传输，都有进度。",
-      shares: "分享有期限，管理有入口。", activity: "看见每一次积累。"};
-    const names = {files: "全部资料", uploads: "传输任务", shares: "我的分享", activity: "最近活动"};
+      shares: "分享有期限，管理有入口。", activity: "看见每一次积累。", trash: "误删的资料，还有机会回来。"};
+    const names = {files: "全部资料", uploads: "传输任务", shares: "我的分享", activity: "最近活动", trash: "回收站"};
     $("crumb").textContent = names[view]; $("page-title").textContent = titles[view];
     $("page-subtitle").textContent = view === "files" ? "收好文档、代码与灵感，下次需要时轻松找到。" :
       view === "uploads" ? "暂停后可继续；刷新页面后，选择同一份原文件恢复。" :
-      view === "shares" ? "可以重新生成链接，也可以随时撤销分享。" : "归档、整理与分享，都有记录可查。";
+      view === "shares" ? "可以重新生成链接，也可以随时撤销分享。" : view === "trash" ? "先保留，再决定；恢复资料或主动释放空间。" : "归档、整理与分享，都有记录可查。";
     if (view === "uploads") renderUploads();
     if (view === "shares") task(loadShares)();
     if (view === "activity") task(loadActivity)();
+    if (view === "trash") task(loadTrash)();
     renderMini();
   }
   document.querySelectorAll("[data-view]").forEach(n => {n.onclick = () => setView(n.dataset.view);});
@@ -193,11 +195,16 @@
     $("stat-size").replaceChildren(document.createTextNode(size[0] + " "), el("small", "", size[1]));
     $("stat-shares").replaceChildren(document.createTextNode(stats.shares + " "), el("small", "", "个"));
     $("nav-count").textContent = stats.files;
+    $("nav-trash").textContent = stats.trash_files || 0;
     $("storage-label").textContent = bytes(stats.used_bytes) + " / " + bytes(stats.quota_bytes);
     $("storage-progress").value = stats.used_bytes + stats.reserved_bytes;
     $("storage-progress").max = stats.quota_bytes;
-    $("storage-note").textContent = stats.reserved_bytes ? "另有 " + bytes(stats.reserved_bytes) + " 为未完成上传预留。" : "让资料有序，让寻找简单。";
+    const notes = [];
+    if (stats.trash_bytes) notes.push("包含回收站 " + bytes(stats.trash_bytes));
+    if (stats.reserved_bytes) notes.push("另有 " + bytes(stats.reserved_bytes) + " 为上传预留");
+    $("storage-note").textContent = notes.length ? notes.join("；") + "。" : "让资料有序，让寻找简单。";
     await loadFiles(); renderUploads();
+    if (state.view === "trash") await loadTrash();
   }
   function kind(name) {
     const extension = name.split(".").pop().toLowerCase();
@@ -299,11 +306,60 @@
       value: file.sha256, readOnly: true, submit: "关闭", action: async () => {}});
   }
   function remove(file) {
-    modal({title: "删除这份资料？", description: file.name + " 将从个人空间移除，相关分享也会失效。此操作暂不支持恢复。",
-      submit: "确认删除", danger: true, action: async () => {
-        await api("/api/files/" + file.id, {method: "DELETE"}); await refresh(); toast("资料已删除");
+    if (!state.trashEnabled) {toast("请重启 FileDock 服务再删除资料，以启用可恢复的回收站。"); return;}
+    modal({title: "移入回收站？", description: file.name + " 将暂时移出资料列表，相关分享立即失效。你可以在回收站恢复，文件仍占用空间。",
+      submit: "移入回收站", danger: true, action: async () => {
+        await api("/api/files/" + file.id, {method: "DELETE"}); await refresh(); toast("已移入回收站，可以恢复");
       }});
   }
+  async function loadTrash() {
+    if (!state.user || !state.trashEnabled) return;
+    const request = ++state.trashRequest;
+    const data = await api("/api/trash");
+    if (request !== state.trashRequest || !state.user) return;
+    state.trash = data.files;
+    $("trash-list").replaceChildren(); $("trash-total").textContent = data.files.length;
+    $("empty-trash").disabled = !data.files.length;
+    if (!data.files.length) $("trash-list").append(el("p", "empty-compact", "回收站是空的。删除后的资料会先保留在这里。"));
+    for (const file of data.files) {
+      const row = el("div", "list-row trash-row"), detail = el("div", "detail");
+      row.dataset.fileId = file.id;
+      detail.append(el("b", "", file.name), el("small", "", bytes(file.size) + " · 移入时间 " + date(file.deleted_at)));
+      const actions = el("div", "share-actions");
+      actions.append(button("恢复", async () => {
+        await api("/api/trash/" + file.id + "/restore", {method: "POST", timeout: 60000});
+        await refresh(); toast("资料已恢复，原分享链接仍然失效");
+      }, "secondary"), button("彻底删除", () => purge(file), "text-button danger"));
+      row.append(fileIcon(file.name), detail, actions); $("trash-list").append(row);
+    }
+  }
+  function purge(file) {
+    modal({title: "彻底删除这份资料？", description: file.name + " 将永久删除，之后无法从回收站恢复。",
+      submit: "彻底删除", danger: true, action: async () => {
+        const result = await api("/api/trash/" + file.id, {method: "DELETE"});
+        await refresh();
+        toast(result.cleanup_pending ? "资料已彻底删除，部分磁盘空间将在服务重启后重试清理" : "资料已彻底删除");
+      }});
+  }
+  $("empty-trash").onclick = () => {
+    const snapshot = state.trash.slice();
+    if (!snapshot.length) return;
+    modal({title: "清空这 " + snapshot.length + " 份资料？", description: "仅永久删除当前列表中的资料；此操作无法恢复。之后新移入回收站的资料会保留。",
+      submit: "确认清空", danger: true, action: async () => {
+        let completed = 0, pending = false;
+        try {
+          for (const file of snapshot) {
+            const result = await api("/api/trash/" + file.id, {method: "DELETE"});
+            pending = pending || result.cleanup_pending; ++completed;
+          }
+        } catch (error) {
+          await refresh();
+          throw new Error("已彻底删除 " + completed + " 份；" + error.message + "。其余资料保留，请刷新后检查。");
+        }
+        await refresh();
+        toast(pending ? "当前列表已清空，部分磁盘空间将在服务重启后重试清理" : "当前列表中的资料已彻底删除");
+      }});
+  };
   async function loadShares() {
     const data = await api("/api/shares");
     $("share-list").replaceChildren();
@@ -327,7 +383,7 @@
     const data = await api("/api/audit");
     $("activity-list").replaceChildren();
     const names = {register: "创建账号", login: "登录空间", upload: "上传资料", rename: "重命名资料",
-      share: "创建分享", share_rotate: "重新生成分享链接", delete: "删除资料"};
+      share: "创建分享", share_rotate: "重新生成分享链接", delete: "删除资料", trash: "移入回收站", restore: "恢复资料", purge: "彻底删除资料"};
     for (const item of data.events) {
       const row = el("div", "list-row"), detail = el("div", "detail");
       detail.append(el("b", "", names[item.action] || item.action), el("small", "", item.detail));
@@ -435,6 +491,9 @@
     try {
       const health = await api("/api/health");
       queue.chunkBytes = health.chunk_bytes; queue.maxBytes = health.max_file_bytes;
+      state.trashEnabled = health.trash_supported === true;
+      $("trash-nav").hidden = !state.trashEnabled;
+      $("update-required").hidden = state.trashEnabled;
       try {const data = await api("/api/me"); enterWorkspace(data.user); setView("files"); await refresh();}
       catch (error) {
         showAuth();

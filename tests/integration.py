@@ -206,7 +206,8 @@ class FileDockTests(unittest.TestCase):
         _, share, _ = self.alice.request("POST", "/api/files/" + f["id"] + "/shares", {"hours": 24})
         self.assertEqual(self.alice.request("DELETE", "/api/files/" + f["id"])[0], 200)
         self.assertEqual(Client(self.port).request("GET", "/api/shared/" + share["url"].split("/")[-1])[0], 404)
-        self.assertFalse((self.data / "blobs" / f["id"]).exists())
+        self.assertTrue((self.data / "blobs" / f["id"]).exists())
+        self.assertIn(f["id"], [item["id"] for item in self.alice.request("GET", "/api/trash")[1]["files"]])
     def test_12_input_validation_and_quota(self):
         base = {"name": "safe", "size": 1, "sha256": "a" * 64}
         for key, bad in [("name", "../escape"), ("name", "bad\\name"), ("name", "bad\r\nname"), ("size", -1), ("size", True), ("sha256", "bad"), ("size", 536870913)]:
@@ -313,6 +314,7 @@ class FileDockTests(unittest.TestCase):
         self.assertEqual(health["service"], "filedock")
         self.assertEqual(health["share_scope"], "local")
         self.assertFalse(health["setup_required"])
+        self.assertTrue(health["trash_supported"])
         for path in ["/client.js", "/uploader.js", "/hash-worker.js"]:
             status, content, headers = visitor.request("GET", path)
             self.assertEqual(status, 200)
@@ -359,6 +361,71 @@ class FileDockTests(unittest.TestCase):
         self.assertEqual(self.bob.request("POST", "/api/logout", headers=stale)[0], 401)
         self.assertEqual(self.bob.request("GET", "/api/uploads")[1], original)
         self.assertEqual(self.bob.request("GET", "/api/me")[0], 200)
+
+    def test_26_trash_restore_keeps_quota_and_invalidates_old_link(self):
+        f = self.put_file(b"recover-me", "recover-http.txt")
+        path = "/api/files/" + f["id"]
+        _, share, _ = self.alice.request("POST", path + "/shares", {"hours": 1})
+        link = "/api/shared/" + share["url"].split("/")[-1]
+        before = self.alice.request("GET", "/api/stats")[1]
+        self.assertEqual(self.alice.request("DELETE", path)[0], 200)
+        self.assertEqual(self.alice.request("DELETE", path)[0], 200)
+        self.assertEqual(self.alice.request("GET", path + "/download")[0], 404)
+        self.assertEqual(Client(self.port).request("GET", link + "/download")[0], 404)
+        stats = self.alice.request("GET", "/api/stats")[1]
+        self.assertEqual(stats["used_bytes"], before["used_bytes"])
+        self.assertEqual(stats["files"], before["files"] - 1)
+        self.assertEqual(stats["trash_bytes"], before["trash_bytes"] + len(b"recover-me"))
+        self.assertEqual(self.alice.request("POST", "/api/trash/" + f["id"] + "/restore")[0], 200)
+        self.assertEqual(self.alice.request("GET", path + "/download")[1], b"recover-me")
+        self.assertEqual(Client(self.port).request("GET", link)[0], 404)
+
+    def test_27_trash_ownership_and_permanent_delete(self):
+        f = self.put_file(b"purge-http")
+        path = "/api/trash/" + f["id"]
+        self.assertEqual(self.alice.request("DELETE", path)[0], 409)
+        self.assertEqual(self.alice.request("DELETE", "/api/files/" + f["id"])[0], 200)
+        self.assertEqual(self.bob.request("POST", path + "/restore")[0], 404)
+        self.assertEqual(self.bob.request("DELETE", path)[0], 404)
+        self.assertEqual(Client(self.port).request("POST", path + "/restore")[0], 401)
+        self.assertNotIn(f["id"], [item["id"] for item in self.bob.request("GET", "/api/trash")[1]["files"]])
+        self.assertEqual(self.alice.request("DELETE", path)[0], 200)
+        self.assertFalse((self.data / "blobs" / f["id"]).exists())
+        self.assertEqual(self.alice.request("POST", path + "/restore")[0], 404)
+
+    def test_28_purge_database_failure_keeps_blob_recoverable(self):
+        f = self.put_file(b"purge-rollback")
+        self.alice.request("DELETE", "/api/files/" + f["id"])
+        with closing(sqlite3.connect(self.data / "filedock.sqlite3")) as db, db:
+            db.execute("CREATE TRIGGER fail_http_purge BEFORE INSERT ON audit WHEN NEW.action='purge' BEGIN SELECT RAISE(ABORT,'injected purge failure'); END")
+        try:
+            self.assertEqual(self.alice.request("DELETE", "/api/trash/" + f["id"])[0], 500)
+            self.assertTrue((self.data / "blobs" / f["id"]).exists())
+            self.assertIn(f["id"], [item["id"] for item in self.alice.request("GET", "/api/trash")[1]["files"]])
+        finally:
+            with closing(sqlite3.connect(self.data / "filedock.sqlite3")) as db, db:
+                db.execute("DROP TRIGGER fail_http_purge")
+        self.assertEqual(self.alice.request("POST", "/api/trash/" + f["id"] + "/restore")[0], 200)
+        self.assertEqual(self.alice.request("GET", "/api/files/" + f["id"] + "/download")[1], b"purge-rollback")
+
+    def test_29_restart_preserves_recoverable_trash(self):
+        f = self.put_file(b"persistent-trash")
+        self.alice.request("DELETE", "/api/files/" + f["id"])
+        self.stop()
+        self.start()
+        self.assertIn(f["id"], [item["id"] for item in self.alice.request("GET", "/api/trash")[1]["files"]])
+        self.assertEqual(self.alice.request("POST", "/api/trash/" + f["id"] + "/restore")[0], 200)
+        self.assertEqual(self.alice.request("GET", "/api/files/" + f["id"] + "/download")[1], b"persistent-trash")
+
+    def test_30_corrupted_and_missing_trash_cannot_be_restored(self):
+        f = self.put_file(b"good")
+        self.alice.request("DELETE", "/api/files/" + f["id"])
+        blob = self.data / "blobs" / f["id"]
+        blob.write_bytes(b"evil")
+        self.assertEqual(self.alice.request("POST", "/api/trash/" + f["id"] + "/restore")[0], 422)
+        blob.unlink()
+        self.assertEqual(self.alice.request("POST", "/api/trash/" + f["id"] + "/restore")[0], 409)
+        self.assertEqual(self.alice.request("DELETE", "/api/trash/" + f["id"])[0], 200)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

@@ -15,6 +15,7 @@
 <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6ZM14 3v5h4M9 13h6m-6 4h6"/></symbol>
 <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></symbol>
 <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 10v7m4-7v7"/></symbol>
 </defs></svg>
 <div id="workspace" class="workspace" hidden>
   <aside class="sidebar">
@@ -24,13 +25,14 @@
       <button class="nav active" data-view="files"><svg><use href="#i-folder"/></svg>全部资料<span id="nav-count">0</span></button>
       <button class="nav" data-view="uploads"><svg><use href="#i-up"/></svg>传输任务<span id="nav-pending">0</span></button>
       <button class="nav" data-view="shares"><svg><use href="#i-link"/></svg>我的分享</button>
+      <button id="trash-nav" class="nav" data-view="trash" hidden><svg><use href="#i-trash"/></svg>回收站<span id="nav-trash">0</span></button>
       <button class="nav" data-view="activity"><svg><use href="#i-clock"/></svg>最近活动</button>
     </nav>
     <div class="sidebar-bottom">
       <div class="storage-title">个人空间 <span id="storage-label">0 B / 2 GiB</span></div>
       <progress id="storage-progress" value="0" max="2147483648" aria-label="已使用空间"></progress>
       <p class="storage-note" id="storage-note">让资料有序，让寻找简单。</p>
-      <div class="local-status"><i></i><span id="connection-label">本机服务已连接</span> <span>v0.2</span></div>
+      <div class="local-status"><i></i><span id="connection-label">本机服务已连接</span> <span>v0.3</span></div>
     </div>
   </aside>
   <main>
@@ -43,6 +45,7 @@
         <article><span class="stat-icon blue"><svg><use href="#i-link"/></svg></span><div><span>有效分享</span><strong id="stat-shares">0 <small>个</small></strong></div></article>
       </section>
       <p class="scope-note"><svg><use href="#i-link"/></svg>当前为本机空间，分享链接仅能在这台电脑上打开。</p>
+      <p id="update-required" class="scope-note" hidden>请重启 FileDock 服务以启用回收站。更新前暂时不能删除资料。</p>
       <section id="files-view">
         <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="选择或拖入文件上传"><div class="drop-art"><svg><use href="#i-up"/></svg><span>+</span></div><div><h2>把资料放在这里</h2><p>拖入文件，或<span class="inline-link">点击选择</span>。支持暂停后继续，单个文件最大 512 MiB。</p></div><span class="drop-tag"><svg><use href="#i-check"/></svg>上传完成自动校验</span></div>
         <div class="section-heading"><div><h2>我的资料 <span id="file-total" class="count-pill">0</span></h2><p>只有你能查看，分享后可通过链接下载。</p></div><div class="file-tools"><label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="搜索资料名称" aria-label="搜索资料名称"></label><select id="type-filter" aria-label="文件类型"><option value="all">所有类型</option><option value="document">文档</option><option value="image">图片</option><option value="code">代码</option><option value="other">其他</option></select><select id="file-sort" aria-label="资料排序"><option value="newest">最近添加</option><option value="name">名称 A–Z</option><option value="size">文件最大</option></select></div></div>
@@ -50,6 +53,7 @@
       </section>
       <section id="uploads-view" hidden><div class="section-heading"><div><h2>传输任务</h2><p>关闭页面或服务后，重新选择同一份文件即可继续。</p></div><button class="secondary" id="choose-upload">选择文件</button></div><div class="transfer-toolbar"><span id="upload-summary" aria-live="polite">0 个进行中 · 0 个待继续</span><div><button id="pause-all" class="secondary" type="button">全部暂停</button><button id="resume-all" class="secondary" type="button">继续可恢复任务</button><button id="clear-completed" class="text-button" type="button">清除已完成记录</button></div></div><div id="upload-list" class="task-list"></div></section>
       <section id="shares-view" hidden><div class="section-heading"><div><h2>正在分享</h2><p>分享链接到期后自动失效，也可随时撤销。</p></div></div><div id="share-list" class="list-panel"></div></section>
+      <section id="trash-view" hidden><div class="section-heading"><div><h2>回收站 <span id="trash-total" class="count-pill">0</span></h2><p>资料保留到你主动彻底删除，仍占用空间。恢复后需要重新创建分享链接。</p></div><button id="empty-trash" class="secondary danger" type="button" disabled>清空回收站</button></div><div id="trash-list" class="list-panel"></div></section>
       <section id="activity-view" hidden><div class="section-heading"><div><h2>最近活动</h2><p>查看最近 50 条归档、分享与文件变更记录。</p></div></div><div id="activity-list" class="list-panel"></div></section>
       <footer>FileDock <span>·</span> 为资料留一处安静的港湾 <span class="footer-right">个人空间 / 本机运行</span></footer>
     </section>

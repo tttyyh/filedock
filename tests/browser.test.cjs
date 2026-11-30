@@ -435,3 +435,97 @@ test("lost chunk acknowledgement resumes from committed server offset", {timeout
   assert.equal(offsets[1], 1048576, "The acknowledged-on-disk block was sent again");
   assert.deepEqual(await download(page, "lost-chunk-response.bin"), content);
 });
+
+test("trash restores file bytes and never revives an old share", {timeout: 45000}, async t => {
+  const page = await pageFor(t); await signup(page);
+  const content = Buffer.from("recoverable browser document");
+  await choose(page, "recover-browser.txt", content); await uploaded(page, "recover-browser.txt");
+  await row(page, "recover-browser.txt").getByRole("button", {name: "分享", exact: true}).click();
+  await page.locator("#modal-submit").click();
+  await eventually(async () => (await page.locator("#modal-input").inputValue()).startsWith(base + "/s/"), "Share link missing");
+  const link = await page.locator("#modal-input").inputValue();
+  await page.locator("#modal-close").click();
+  const before = await json(page, "/api/stats");
+  await row(page, "recover-browser.txt").getByRole("button", {name: "删除", exact: true}).click();
+  assert.ok((await page.locator("#modal-description").innerText()).includes("可以在回收站恢复"));
+  await page.locator("#modal-submit").click();
+  await eventually(async () => await row(page, "recover-browser.txt").count() === 0, "File not moved to trash");
+  await page.locator('[data-view="trash"]').click();
+  await page.locator("#trash-list .trash-row").waitFor();
+  assert.equal((await json(page, "/api/stats")).used_bytes, before.used_bytes);
+  const token = link.split("/").pop();
+  assert.equal((await page.request.get(base + "/api/shared/" + token)).status(), 404);
+  await page.locator("#trash-list").getByRole("button", {name: "恢复", exact: true}).click();
+  await eventually(async () => await page.locator("#trash-list .trash-row").count() === 0, "Restore did not refresh trash");
+  await page.locator('[data-view="files"]').click();
+  await uploaded(page, "recover-browser.txt");
+  assert.deepEqual(await download(page, "recover-browser.txt"), content);
+  assert.equal((await page.request.get(base + "/api/shared/" + token)).status(), 404);
+});
+
+test("mobile trash actions are visible and permanent deletion requires confirmation", {timeout: 45000}, async t => {
+  const page = await pageFor(t, true); await signup(page);
+  await choose(page, "mobile-trash.txt", Buffer.from("mobile trash")); await uploaded(page, "mobile-trash.txt");
+  await row(page, "mobile-trash.txt").getByRole("button", {name: "删除", exact: true}).click();
+  await page.locator("#modal-submit").click();
+  await eventually(async () => await row(page, "mobile-trash.txt").count() === 0, "Trash move not completed");
+  await page.locator('[data-view="trash"]').click();
+  await page.locator("#trash-list .trash-row").waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "Trash page has horizontal overflow");
+  for (const button of await page.locator("#trash-list .trash-row button").all()) {
+    const box = await button.boundingBox();
+    assert.ok(box && box.width >= 36 && box.height >= 36 && box.x >= -1 && box.x + box.width <= 391, "Trash action inaccessible");
+  }
+  await page.locator("#trash-list").getByRole("button", {name: "彻底删除", exact: true}).click();
+  await page.locator("#modal-cancel").click();
+  assert.equal((await json(page, "/api/trash")).files.length, 1);
+  await page.locator("#trash-list").getByRole("button", {name: "彻底删除", exact: true}).click();
+  await page.locator("#modal-submit").click();
+  await eventually(async () => await page.locator("#trash-list .trash-row").count() === 0, "Purge did not refresh list");
+  assert.equal((await json(page, "/api/stats")).used_bytes, 0);
+});
+
+test("empty trash preserves files moved in after confirmation opened", {timeout: 45000}, async t => {
+  const page = await pageFor(t); await signup(page);
+  for (const name of ["empty-first.txt", "empty-second.txt"]) {
+    await choose(page, name, Buffer.from(name)); await uploaded(page, name);
+    await row(page, name).getByRole("button", {name: "删除", exact: true}).click();
+    await page.locator("#modal-submit").click();
+    await eventually(async () => await row(page, name).count() === 0, "Trash move not completed");
+  }
+  await page.locator('[data-view="trash"]').click();
+  await eventually(async () => await page.locator("#trash-list .trash-row").count() === 2, "Initial trash list wrong");
+  await page.locator("#empty-trash").click();
+  const other = await page.context().newPage(); await other.goto(base);
+  await other.locator("#workspace").waitFor({state: "visible"});
+  await choose(other, "keep-new-arrival.txt", Buffer.from("keep new arrival")); await uploaded(other, "keep-new-arrival.txt");
+  await row(other, "keep-new-arrival.txt").getByRole("button", {name: "删除", exact: true}).click();
+  await other.locator("#modal-submit").click();
+  await eventually(async () => await row(other, "keep-new-arrival.txt").count() === 0, "Late trash move not completed");
+  await page.locator("#modal-submit").click();
+  await eventually(async () => {
+    const items = (await json(page, "/api/trash")).files;
+    return items.length === 1 && items[0].name === "keep-new-arrival.txt";
+  }, "Empty action removed a newer arrival or left old entries");
+  await page.locator("#trash-list").getByText("keep-new-arrival.txt", {exact: true}).waitFor();
+});
+
+test("older service capability cannot trigger irreversible legacy deletion", {timeout: 45000}, async t => {
+  const page = await pageFor(t); let deleted = 0;
+  await page.route("**/api/health", async route => {
+    const response = await route.fetch(); const health = await response.json();
+    delete health.trash_supported; health.version = "0.2.0";
+    await route.fulfill({response, json: health});
+  });
+  await page.route("**/api/files/*", async route => {
+    if (route.request().method() === "DELETE") ++deleted;
+    await route.continue();
+  });
+  await signup(page);
+  await page.locator("#update-required").waitFor({state: "visible"});
+  await choose(page, "legacy-safe.txt", Buffer.from("keep me")); await uploaded(page, "legacy-safe.txt");
+  await row(page, "legacy-safe.txt").getByRole("button", {name: "删除", exact: true}).click();
+  await page.getByText("请重启 FileDock 服务再删除资料，以启用可恢复的回收站。", {exact: true}).waitFor();
+  assert.equal(deleted, 0, "UI called legacy permanent delete");
+  assert.equal(await row(page, "legacy-safe.txt").count(), 1);
+});

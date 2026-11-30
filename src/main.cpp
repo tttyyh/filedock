@@ -18,7 +18,7 @@ int wmain(int argc, wchar_t** argv) {
         bool open_browser = false;
         for (int i = 1; i < argc; ++i) {
             std::wstring arg = argv[i];
-            if (arg == L"--help") { std::cout << "FileDock 0.2.0\n  --port 8787 --data PATH --web PATH [--open-browser]\nLocal-only service on 127.0.0.1\n"; return 0; }
+            if (arg == L"--help") { std::cout << "FileDock 0.3.0\n  --port 8787 --data PATH --web PATH [--open-browser]\nLocal-only service on 127.0.0.1\n"; return 0; }
             if (arg == L"--open-browser") { open_browser = true; continue; }
             if (i + 1 >= argc) throw std::runtime_error("Missing option value");
             if (arg == L"--port") { std::wstring value = argv[++i]; size_t used; config.port = std::stoi(value, &used); if (used != value.size()) throw std::runtime_error("Invalid port"); }
@@ -36,7 +36,7 @@ int wmain(int argc, wchar_t** argv) {
         struct Close { HANDLE h; ~Close(){ CloseHandle(h); } } owner{instance};
         App app(config); HttpServer server; active_server = &server; SetConsoleCtrlHandler(stop_console, TRUE);
         auto ready = [&] {
-            std::cout << "FileDock 0.2.0 | http://127.0.0.1:" << config.port << "\nPress Ctrl+C to stop.\n" << std::flush;
+            std::cout << "FileDock 0.3.0 | http://127.0.0.1:" << config.port << "\nPress Ctrl+C to stop.\n" << std::flush;
             if (open_browser) {
                 auto url = L"http://127.0.0.1:" + std::to_wstring(config.port);
                 auto result = reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL));

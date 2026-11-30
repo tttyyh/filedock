@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(FileDock VERSION 0.2.0 LANGUAGES CXX)
+project(FileDock VERSION 0.3.0 LANGUAGES CXX)
 if(NOT WIN32)
   message(FATAL_ERROR "FileDock uses Windows Winsock, CNG and system SQLite. Build on Windows 10/11 with Visual Studio 2022 and a Windows SDK.")
 endif()

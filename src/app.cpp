@@ -54,8 +54,13 @@ void audit(Db& db, int64_t uid, const std::string& action, const std::string& de
     db.execute("INSERT INTO audit(user_id,action,detail,created_at) VALUES(?,?,?,?)", {uid, action, detail, now()});
 }
 Json file_by_id(Db& db, int64_t uid, const std::string& id) {
-    auto rows = db.query("SELECT id,name,size,sha256,created_at FROM files WHERE id=? AND user_id=?", {id, uid});
+    auto rows = db.query("SELECT id,name,size,sha256,created_at FROM files WHERE id=? AND user_id=? AND deleted_at IS NULL", {id, uid});
     if (rows.empty()) throw ApiError(404, "文件不存在或无权访问"); return rows[0];
+}
+Json file_record(Db& db, int64_t uid, const std::string& id) {
+    auto rows = db.query("SELECT id,name,size,sha256,created_at,deleted_at FROM files WHERE id=? AND user_id=?", {id, uid});
+    if (rows.empty()) throw ApiError(404, "资料不存在或无权访问");
+    return rows[0];
 }
 Json upload_by_id(Db& db, int64_t uid, const std::string& id) {
     auto rows = db.query("SELECT id,name,size,sha256,offset,completed,created_at,updated_at FROM uploads WHERE id=? AND user_id=?", {id, uid});
@@ -133,7 +138,7 @@ class App::Impl {
         auto old = db.query("SELECT id,name,size,sha256,offset,completed,created_at,updated_at FROM uploads WHERE user_id=? AND name=? AND size=? AND sha256=? AND completed=0", {uid, name, size, hash});
         if (!old.empty()) { tx.commit(); return Response(old[0]); }
         auto stats = db.query("SELECT (SELECT COALESCE(SUM(size),0) FROM files WHERE user_id=?) + (SELECT COALESCE(SUM(size),0) FROM uploads WHERE user_id=? AND completed=0) AS used", {uid, uid});
-        if (stats[0].at("used").integer() + size > QUOTA_BYTES) throw ApiError(409, "空间不足，请删除文件或取消未完成的上传");
+        if (stats[0].at("used").integer() + size > QUOTA_BYTES) throw ApiError(409, "空间不足，请彻底删除回收站中的文件或取消未完成的上传");
         if (db.query("SELECT COUNT(*) AS n FROM uploads WHERE user_id=? AND completed=0", {uid})[0].at("n").integer() >= 32) throw ApiError(409, "最多保留 32 个未完成的上传");
         auto id = random_hex(16); { std::ofstream file(partial(id), std::ios::binary); if (!file) throw std::runtime_error("Cannot create upload file"); }
         try {
@@ -188,15 +193,60 @@ class App::Impl {
     }
     Response shared(Db& db, const Request& req, const std::vector<std::string>& p) {
         if (p.size() < 3 || !hex_id(p[2], 64) || (req.method != "GET" && req.method != "HEAD")) throw ApiError(404, "分享链接不存在");
-        auto rows = db.query("SELECT f.id,f.name,f.size,f.sha256,f.created_at,s.expires_at FROM shares s JOIN files f ON f.id=s.file_id WHERE s.token_hash=? AND s.expires_at>?", {sha256(p[2]), now()});
+        auto rows = db.query("SELECT f.id,f.name,f.size,f.sha256,f.created_at,s.expires_at FROM shares s JOIN files f ON f.id=s.file_id WHERE s.token_hash=? AND s.expires_at>? AND f.deleted_at IS NULL", {sha256(p[2]), now()});
         if (rows.empty()) throw ApiError(404, "分享链接已失效或被撤销");
         auto& f = rows[0];
         if (p.size() == 3) return Response(f);
         if (p.size() == 4 && p[3] == "download") {
             std::lock_guard lock(file_lock(f.at("id").str()));
-            return file_response(req, blob(f.at("id").str()), f.at("name").str(), f.at("sha256").str());
+            // A file can enter trash while this request waits for its lock.
+            rows = db.query("SELECT f.id,f.name,f.size,f.sha256 FROM shares s JOIN files f ON f.id=s.file_id WHERE s.token_hash=? AND s.expires_at>? AND f.deleted_at IS NULL", {sha256(p[2]), now()});
+            if (rows.empty()) throw ApiError(404, "分享链接已失效或被撤销");
+            return file_response(req, blob(rows[0].at("id").str()), rows[0].at("name").str(), rows[0].at("sha256").str());
         }
         throw ApiError(404, "接口不存在");
+    }
+    Response restore_file(Db& db, int64_t uid, const std::string& id) {
+        std::lock_guard lock(file_lock(id)); auto f = file_record(db, uid, id);
+        if (!f.at("deleted_at").is_int()) return Response(file_by_id(db, uid, id));
+        if (!fs::is_regular_file(blob(id)) || fs::file_size(blob(id)) != uint64_t(f.at("size").integer()))
+            throw ApiError(409, "文件内容缺失或不完整，无法恢复；请从备份找回");
+        if (!equal_secret(sha256_file(blob(id)), f.at("sha256").str()))
+            throw ApiError(422, "文件校验失败，暂不能恢复；请从备份找回");
+        Transaction tx(db);
+        db.execute("UPDATE files SET deleted_at=NULL WHERE id=? AND user_id=?", {id, uid});
+        audit(db, uid, "restore", f.at("name").str()); tx.commit();
+        return Response(file_by_id(db, uid, id));
+    }
+    Response purge_file(Db& db, int64_t uid, const std::string& id) {
+        std::lock_guard lock(file_lock(id)); auto f = file_record(db, uid, id);
+        if (!f.at("deleted_at").is_int()) throw ApiError(409, "该资料已恢复，请先移入回收站");
+        std::shared_ptr<void> deletion;
+        auto attributes = GetFileAttributesW(blob(id).c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES) {
+            if (attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY))
+                throw ApiError(409, "文件被占用或暂时无法删除，请稍后重试");
+            HANDLE handle = CreateFileW(blob(id).c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (handle == INVALID_HANDLE_VALUE) throw ApiError(409, "文件被占用或暂时无法删除，请稍后重试");
+            deletion = std::shared_ptr<void>(handle, [](void* h) { CloseHandle(static_cast<HANDLE>(h)); });
+        } else {
+            auto error = GetLastError();
+            if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
+                throw ApiError(409, "文件暂时无法访问，请稍后重试");
+        }
+        // Acquire delete access first; a DB failure must leave the blob recoverable.
+        Transaction tx(db);
+        db.execute("DELETE FROM files WHERE id=? AND user_id=?", {id, uid});
+        db.execute("DELETE FROM uploads WHERE id=? AND user_id=?", {id, uid});
+        audit(db, uid, "purge", f.at("name").str()); tx.commit();
+        bool pending = false;
+        if (deletion) {
+            FILE_DISPOSITION_INFO disposition{TRUE};
+            pending = !SetFileInformationByHandle(static_cast<HANDLE>(deletion.get()), FileDispositionInfo, &disposition, sizeof(disposition));
+        }
+        // On an exceptional post-commit OS failure, startup orphan cleanup retries.
+        return Response(Json::object({{"ok", true}, {"cleanup_pending", pending}}));
     }
 public:
     explicit Impl(Config c) : config(std::move(c)) {
@@ -230,7 +280,7 @@ public:
         if (get && req.path == "/api/health") {
             Db connection(database());
             bool setup = connection.query("SELECT id FROM users LIMIT 1").empty();
-            return Response(Json::object({{"status", "ok"}, {"service", "filedock"}, {"version", "0.2.0"},
+            return Response(Json::object({{"status", "ok"}, {"service", "filedock"}, {"version", "0.3.0"}, {"trash_supported", true},
                 {"setup_required", setup}, {"share_scope", "local"}, {"requests", request_count.load()},
                 {"chunk_bytes", CHUNK_BYTES}, {"max_file_bytes", MAX_FILE_BYTES}, {"quota_bytes", QUOTA_BYTES}}));
         }
@@ -253,23 +303,32 @@ public:
         if (get && req.path == "/api/stats") {
             // One statement gives a consistent snapshot while uploads are finalized.
             auto s = db.query(
-                "SELECT f.files,f.used_bytes,p.uploads,p.reserved_bytes,s.shares FROM "
-                "(SELECT COUNT(*) AS files,COALESCE(SUM(size),0) AS used_bytes FROM files WHERE user_id=?) f CROSS JOIN "
+                "SELECT f.files,f.used_bytes,f.trash_files,f.trash_bytes,p.uploads,p.reserved_bytes,s.shares FROM "
+                "(SELECT COUNT(CASE WHEN deleted_at IS NULL THEN 1 END) AS files,COALESCE(SUM(size),0) AS used_bytes,"
+                "COUNT(deleted_at) AS trash_files,COALESCE(SUM(CASE WHEN deleted_at IS NOT NULL THEN size ELSE 0 END),0) AS trash_bytes FROM files WHERE user_id=?) f CROSS JOIN "
                 "(SELECT COUNT(*) AS uploads,COALESCE(SUM(size),0) AS reserved_bytes FROM uploads WHERE user_id=? AND completed=0) p CROSS JOIN "
                 "(SELECT COUNT(*) AS shares FROM shares WHERE user_id=? AND expires_at>?) s", {uid, uid, uid, now()})[0];
             return Response(Json::object({{"files", s.at("files")}, {"used_bytes", s.at("used_bytes")},
+                {"trash_files", s.at("trash_files")}, {"trash_bytes", s.at("trash_bytes")},
                 {"reserved_bytes", s.at("reserved_bytes")}, {"uploads", s.at("uploads")}, {"shares", s.at("shares")}, {"quota_bytes", QUOTA_BYTES}}));
         }
         if (get && req.path == "/api/files") {
             auto search = query_value(req.query, "q");
-            return Response(Json::object({{"files", db.query("SELECT id,name,size,sha256,created_at FROM files WHERE user_id=? AND instr(lower(name),lower(?))>0 ORDER BY created_at DESC,id DESC", {uid, search})}}));
+            return Response(Json::object({{"files", db.query("SELECT id,name,size,sha256,created_at FROM files WHERE user_id=? AND deleted_at IS NULL AND instr(lower(name),lower(?))>0 ORDER BY created_at DESC,id DESC", {uid, search})}}));
         }
+        if (get && req.path == "/api/trash")
+            return Response(Json::object({{"files", db.query("SELECT id,name,size,sha256,created_at,deleted_at FROM files WHERE user_id=? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC,id DESC", {uid})}}));
         if (get && req.path == "/api/uploads") return Response(Json::object({{"uploads", db.query("SELECT id,name,size,sha256,offset,completed,created_at,updated_at FROM uploads WHERE user_id=? AND completed=0 ORDER BY created_at DESC", {uid})}}));
         if (req.method == "POST" && req.path == "/api/uploads") return init_upload(db, req, uid);
         if (get && req.path == "/api/audit") return Response(Json::object({{"events", db.query("SELECT id,action,detail,created_at FROM audit WHERE user_id=? ORDER BY id DESC LIMIT 50", {uid})}}));
         if (get && req.path == "/api/shares") return Response(Json::object({{"shares", db.query("SELECT s.id,s.file_id,f.name,s.expires_at,s.created_at FROM shares s JOIN files f ON f.id=s.file_id WHERE s.user_id=? AND s.expires_at>? ORDER BY s.created_at DESC", {uid, now()})}}));
         if (p.size() >= 3 && p[0] == "api" && hex_id(p[2])) {
             const auto& id = p[2];
+            if (p[1] == "trash") {
+                if (p.size() == 4 && p[3] == "restore" && req.method == "POST") return restore_file(db, uid, id);
+                if (p.size() == 3 && req.method == "DELETE") return purge_file(db, uid, id);
+                throw ApiError(404, "接口不存在");
+            }
             if (p[1] == "uploads") {
                 if (p.size() == 3 && get) return Response(upload_by_id(db, uid, id));
                 if (p.size() == 3 && req.method == "PUT") return append_upload(db, req, uid, id);
@@ -282,16 +341,20 @@ public:
                 }
             }
             if (p[1] == "files") {
-                std::lock_guard lock(file_lock(id)); auto f = file_by_id(db, uid, id);
+                std::lock_guard lock(file_lock(id));
+                auto f = (p.size() == 3 && req.method == "DELETE") ? file_record(db, uid, id) : file_by_id(db, uid, id);
                 if (p.size() == 4 && p[3] == "download" && get) return file_response(req, blob(id), f.at("name").str(), f.at("sha256").str());
                 if (p.size() == 3 && req.method == "PATCH") {
                     auto name = field(parse_body(req), "name"); valid_name(name); Transaction tx(db);
                     db.execute("UPDATE files SET name=? WHERE id=? AND user_id=?", {name, id, uid}); audit(db, uid, "rename", name); tx.commit(); return Response(file_by_id(db, uid, id));
                 }
                 if (p.size() == 3 && req.method == "DELETE") {
-                    Transaction tx(db); db.execute("DELETE FROM files WHERE id=? AND user_id=?", {id, uid}); db.execute("DELETE FROM uploads WHERE id=? AND user_id=?", {id, uid});
-                    audit(db, uid, "delete", f.at("name").str()); tx.commit();
-                    std::error_code ec; fs::remove(blob(id), ec); return Response(Json::object({{"ok", true}}));
+                    if (f.at("deleted_at").is_int()) return Response(Json::object({{"ok", true}}));
+                    Transaction tx(db);
+                    db.execute("UPDATE files SET deleted_at=? WHERE id=? AND user_id=?", {now(), id, uid});
+                    db.execute("DELETE FROM shares WHERE file_id=? AND user_id=?", {id, uid});
+                    audit(db, uid, "trash", f.at("name").str()); tx.commit();
+                    return Response(Json::object({{"ok", true}}));
                 }
                 if (p.size() == 4 && p[3] == "shares" && req.method == "POST") {
                     auto hours = number(parse_body(req), "hours");
