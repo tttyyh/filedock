@@ -1,0 +1,15 @@
+/build/
+/data/
+/dist/
+.vs/
+.vscode/
+*.user
+*.suo
+*.log
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+__pycache__/
+.env
+.env.*
+!.env.example

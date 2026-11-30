@@ -1,0 +1,43 @@
+{
+  "service": {
+    "passed": true,
+    "exit_code": 0,
+    "passed_scenarios": 22,
+    "total_scenarios": 22
+  },
+  "browser_hash": {
+    "passed": true,
+    "exit_code": 0,
+    "reference_comparisons": 108
+  },
+  "javascript_syntax": {
+    "passed": true,
+    "exit_code": 0
+  },
+  "http_integration": {
+    "status": "blocked",
+    "tests_run": 0,
+    "reason": "Execution environment denied loopback client sockets with WinError 10013. The server process started, but the HTTP suite could not connect."
+  },
+  "browser_end_to_end": {
+    "status": "blocked",
+    "reason": "Local preview connection timed out in the current environment."
+  },
+  "build": {
+    "passed": true,
+    "compiler": "MSVC 19.42",
+    "configuration": "Release x64",
+    "windows_sdk": "10.0.22621.0"
+  },
+  "final_offline_script": {
+    "passed": true,
+    "command": "scripts/test.ps1 -Offline",
+    "service_scenarios": "22/22",
+    "hash_reference_comparisons": 108,
+    "javascript_syntax": "passed"
+  },
+  "static_assets": {
+    "html_ids": "unique",
+    "local_assets": "present"
+  }
+}

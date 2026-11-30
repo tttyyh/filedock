@@ -1,0 +1,149 @@
+// Invokes the real handler, SQLite and files. Does not replace HTTP/browser tests.
+#include "../src/app.hpp"
+#include <fstream>
+#include <iostream>
+#include <future>
+#include <functional>
+#include <memory>
+using namespace fd;
+void require(bool ok,const std::string& text){if(!ok)throw std::runtime_error(text);}
+struct Client{
+    App* app;std::string cookie;
+    explicit Client(App* a):app(a){}
+    Response call(const std::string& method,const std::string& path,Json data={},std::map<std::string,std::string> headers={},std::string raw=""){
+        Request r;r.method=method;auto q=path.find('?');r.path=path.substr(0,q);if(q!=std::string::npos)r.query=path.substr(q+1);
+        r.headers=std::move(headers);if(!r.headers.count("host"))r.headers["host"]="127.0.0.1:8787";if(!cookie.empty())r.headers["cookie"]=cookie;
+        if(!std::holds_alternative<std::nullptr_t>(data.value)){r.body=data.dump();r.headers["content-type"]="application/json";}else r.body=std::move(raw);
+        Response res;try{res=app->handle(r);}catch(const ApiError& e){res=Response(Json::object({{"error",e.what()}}),e.status);}
+        auto it=res.headers.find("Set-Cookie");if(it!=res.headers.end())cookie=it->second.substr(0,it->second.find(';'));return res;
+    }
+};
+Json body(const Response& r){return Json::parse(r.body);}
+std::string contents(Response r){
+    require(!r.file.empty(),"Expected file response");HANDLE h=static_cast<HANDLE>(r.file_handle.get());LARGE_INTEGER pos{};pos.QuadPart=r.file_offset;
+    require(SetFilePointerEx(h,pos,nullptr,FILE_BEGIN)!=FALSE,"Seek failed");std::string out(size_t(r.file_length),'\0');DWORD read=0;
+    if(!out.empty())require(ReadFile(h,out.data(),DWORD(out.size()),&read,nullptr)&&read==out.size(),"Read failed");return out;
+}
+int wmain(int argc,wchar_t** argv){
+    if(argc!=2){std::cerr<<"Usage: service_tests WEB_DIRECTORY\n";return 2;}
+    auto root=fs::absolute(L"service-test-data-"+std::to_wstring(GetCurrentProcessId())+L"-"+fs::u8path(random_hex(4)).wstring());
+    require(root.parent_path()==fs::current_path()&&!fs::exists(root),"Unsafe test path");
+    struct Cleanup{fs::path root;~Cleanup(){std::error_code ec;fs::remove_all(root,ec);}} cleanup{root};
+    Config config{root,fs::absolute(argv[1]),8787};auto service=std::make_unique<App>(config);Client alice(service.get()),bob(service.get()),guest(service.get());
+    auto account=[](const char* name){return Json::object({{"username",name},{"password","test-password-123"}});};
+    require(alice.call("POST","/api/register",account("alice")).status==201,"Registration failed");
+    require(bob.call("POST","/api/register",account("bob")).status==201,"Registration failed");
+    auto init=[&](Client& c,const std::string& content,const std::string& name="",const std::string& expected=""){
+        auto r=c.call("POST","/api/uploads",Json::object({{"name",name.empty()?"file-"+random_hex(4):name},{"size",int64_t(content.size())},{"sha256",expected.empty()?sha256(content):expected}}));
+        require(r.status==200||r.status==201,"Init failed: "+r.body);return body(r);
+    };
+    auto chunk=[&](Client& c,const Json& u,const std::string& data,int64_t offset=0,const std::string& digest=""){
+        return c.call("PUT","/api/uploads/"+u.at("id").str(),{},{{"upload-offset",std::to_string(offset)},{"x-chunk-sha256",digest.empty()?sha256(data):digest}},data);
+    };
+    auto complete=[&](Client& c,const Json& u){return c.call("POST","/api/uploads/"+u.at("id").str()+"/complete");};
+    auto upload=[&](Client& c,const std::string& data,const std::string& name=""){
+        auto u=init(c,data,name);if(!data.empty())require(chunk(c,u,data).status==200,"Chunk failed");auto r=complete(c,u);require(r.status==201,"Finalize failed: "+r.body);return body(r);
+    };
+    auto restart=[&]{service.reset();service=std::make_unique<App>(config);alice.app=bob.app=guest.app=service.get();};
+    int passed=0,total=0;
+    auto test=[&](const char* name,const std::function<void()>& fn){++total;try{fn();++passed;std::cout<<"PASS "<<name<<"\n";}catch(const std::exception& e){std::cout<<"FAIL "<<name<<": "<<e.what()<<"\n";}};
+    test("authentication and logout invalidation",[&]{
+        require(guest.call("GET","/api/files").status==401,"Unauthorized data exposed");Client c(service.get());
+        require(c.call("POST","/api/login",Json::object({{"username","alice"},{"password","wrong-password"}})).status==401,"Bad password accepted");
+        auto r=c.call("POST","/api/login",account("alice"));require(r.status==200,"Login failed");require(r.headers["Set-Cookie"].find("HttpOnly")!=std::string::npos,"Cookie protection missing");
+        auto old=c.cookie;require(c.call("POST","/api/logout").status==200,"Logout failed");c.cookie=old;require(c.call("GET","/api/me").status==401,"Revoked session accepted");
+    });
+    test("unique usernames",[&]{require(guest.call("POST","/api/register",account("alice")).status==409,"Duplicate accepted");});
+    test("independent cryptographic reference vectors",[&]{
+        require(sha256("")=="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","Empty SHA mismatch");
+        require(sha256("abc")=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","SHA mismatch");
+        require(password_hash("test-password-123",std::string(32,'0'))=="efddffb3b967e63bd75b01a86c54fa7be97c44cd0f4f0b625643f16351a0025b","PBKDF2 differs from Python hashlib");
+    });
+    test("Unicode metadata and binary round trip",[&]{
+        auto data=std::string("中文内容")+std::string("\0\xff",2);auto f=upload(alice,data,"实验报告 📚.txt");require(f.at("name").str()=="实验报告 📚.txt","Name changed");
+        auto r=alice.call("GET","/api/files/"+f.at("id").str()+"/download");require(r.status==200&&contents(r)==data,"Download mismatch");require(r.headers["X-Content-SHA256"]==sha256(data),"Hash header mismatch");
+    });
+    test("resumption and idempotent replay",[&]{
+        auto u=init(alice,"firstSECOND","resume.bin");require(chunk(alice,u,"first").status==200,"Write failed");
+        auto r=chunk(alice,u,"first");require(r.status==200&&body(r).at("offset").integer()==5,"Replay duplicated bytes");
+        require(chunk(alice,u,"wrong").status==409,"Conflicting retry accepted");require(complete(alice,u).status==409,"Incomplete finalized");
+        auto again=init(alice,"firstSECOND","resume.bin");require(again.at("id").str()==u.at("id").str()&&again.at("offset").integer()==5,"Resume lost");
+        require(chunk(alice,u,"SECOND",5).status==200,"Resume write failed");require(complete(alice,u).status==201,"Finalize failed");require(complete(alice,u).status==200,"Finalize not idempotent");
+    });
+    test("bad chunk does not advance progress",[&]{
+        auto u=init(alice,"valid");require(chunk(alice,u,"valid",0,std::string(64,'0')).status==422,"Bad hash accepted");
+        require(body(alice.call("GET","/api/uploads/"+u.at("id").str())).at("offset").integer()==0,"Progress advanced");
+        require(chunk(alice,u,"valid").status==200&&complete(alice,u).status==201,"Correct retry failed");
+    });
+    test("whole file mismatch and cancellation",[&]{
+        auto u=init(alice,"wrong","",sha256("right"));require(chunk(alice,u,"wrong").status==200,"Write failed");require(complete(alice,u).status==422,"Mismatch accepted");
+        require(alice.call("DELETE","/api/uploads/"+u.at("id").str()).status==200,"Cancel failed");require(!fs::exists(root/"uploads"/(u.at("id").str()+".part")),"Partial leaked");
+    });
+    test("ownership guards all file operations",[&]{
+        auto f=upload(alice,"private");auto p="/api/files/"+f.at("id").str();require(bob.call("GET",p+"/download").status==404,"Cross-user download");require(bob.call("DELETE",p).status==404,"Cross-user deletion");
+        require(bob.call("PATCH",p,Json::object({{"name","stolen"}})).status==404,"Cross-user rename");require(bob.call("POST",p+"/shares",Json::object({{"hours",1}})).status==404,"Cross-user sharing");
+        require(bob.call("GET","/api/uploads/"+f.at("id").str()).status==404,"Cross-user upload read");
+    });
+    test("sharing and revocation",[&]{
+        auto f=upload(alice,"shared");auto r=alice.call("POST","/api/files/"+f.at("id").str()+"/shares",Json::object({{"hours",1}}));require(r.status==201,"Share failed");
+        auto s=body(r);auto p="/api/shared/"+s.at("url").str().substr(3);require(guest.call("GET",p).status==200&&contents(guest.call("GET",p+"/download"))=="shared","Shared download failed");
+        require(bob.call("DELETE","/api/shares/"+s.at("id").str()).status==404,"Cross-user revoke");require(alice.call("DELETE","/api/shares/"+s.at("id").str()).status==200,"Revoke failed");require(guest.call("GET",p).status==404,"Revoked link active");
+    });
+    test("expired tokens",[&]{
+        auto f=upload(alice,"expired");auto s=body(alice.call("POST","/api/files/"+f.at("id").str()+"/shares",Json::object({{"hours",1}})));
+        Db db(root/"filedock.sqlite3");db.execute("UPDATE shares SET expires_at=0 WHERE id=?",{s.at("id")});require(guest.call("GET","/api/shared/"+s.at("url").str().substr(3)).status==404,"Expired link active");
+    });
+    test("single suffix and invalid ranges",[&]{
+        auto f=upload(alice,"0123456789");auto p="/api/files/"+f.at("id").str()+"/download";auto r=alice.call("GET",p,{},{{"range","bytes=2-5"}});
+        require(r.status==206&&contents(r)=="2345"&&r.headers["Content-Range"]=="bytes 2-5/10","Range mismatch");
+        require(contents(alice.call("GET",p,{},{{"range","bytes=-3"}}))=="789","Suffix mismatch");
+        require(alice.call("GET",p,{},{{"range","bytes=99-"}}).status==416,"Invalid range accepted");require(alice.call("GET",p,{},{{"range","bytes=1-2,4-5"}}).status==416,"Multirange accepted");
+    });
+    test("empty files",[&]{auto f=upload(alice,"");require(contents(alice.call("GET","/api/files/"+f.at("id").str()+"/download")).empty(),"Empty file failed");});
+    test("rename search and cascading deletion",[&]{
+        auto f=upload(alice,"manage");auto p="/api/files/"+f.at("id").str(),marker="marker-"+random_hex(6)+".txt";require(alice.call("PATCH",p,Json::object({{"name",marker}})).status==200,"Rename failed");
+        auto found=body(alice.call("GET","/api/files?q="+marker));require(std::get<Json::Array>(found.at("files").value).size()==1,"Search failed");auto s=body(alice.call("POST",p+"/shares",Json::object({{"hours",24}})));
+        require(alice.call("DELETE",p).status==200&&!fs::exists(root/"blobs"/f.at("id").str()),"Delete failed");require(guest.call("GET","/api/shared/"+s.at("url").str().substr(3)).status==404,"Share not cascaded");
+    });
+    test("path size and type validation",[&]{
+        for(auto name:{"../escape","bad\\name","bad\r\nname",""})require(alice.call("POST","/api/uploads",Json::object({{"name",name},{"size",1},{"sha256",std::string(64,'a')}})).status==400,"Unsafe name accepted");
+        require(alice.call("POST","/api/uploads",Json::object({{"name","safe"},{"size",true},{"sha256",std::string(64,'a')}})).status==400,"Boolean size accepted");
+        require(alice.call("POST","/api/uploads",Json::object({{"name","safe"},{"size",int64_t(536870913)},{"sha256",std::string(64,'a')}})).status==413,"Oversize accepted");
+    });
+    test("quota includes pending reservations",[&]{
+        std::vector<std::string> ids;
+        for(int i=0;i<4;++i){auto r=bob.call("POST","/api/uploads",Json::object({{"name","reserve-"+std::to_string(i)},{"size",MAX_FILE_BYTES},{"sha256",std::string(64,'a')}}));require(r.status==201,"Reserve failed");ids.push_back(body(r).at("id").str());}
+        require(bob.call("POST","/api/uploads",Json::object({{"name","overflow"},{"size",1},{"sha256",std::string(64,'a')}})).status==409,"Quota overflow");
+        for(auto& id:ids)require(bob.call("DELETE","/api/uploads/"+id).status==200,"Cancellation failed");
+    });
+    test("parallel replay is serialized",[&]{
+        auto u=init(alice,"parallel");std::vector<std::future<int>> requests;for(int i=0;i<6;++i)requests.push_back(std::async(std::launch::async,[&]{return chunk(alice,u,"parallel").status;}));
+        for(auto& f:requests)require(f.get()==200,"Parallel request failed");require(body(alice.call("GET","/api/uploads/"+u.at("id").str())).at("offset").integer()==8,"Duplicated bytes");require(complete(alice,u).status==201,"Cannot finalize");
+    });
+    test("restart and uncommitted tail recovery",[&]{
+        auto u=init(alice,"firstSECOND","restart.bin");require(chunk(alice,u,"first").status==200,"Write failed");
+        {std::ofstream f(root/"uploads"/(u.at("id").str()+".part"),std::ios::app|std::ios::binary);f<<"uncommitted-tail";}
+        restart();require(alice.call("GET","/api/me").status==200,"Session lost");require(chunk(alice,u,"SECOND",5).status==200&&complete(alice,u).status==201,"Recovery failed");
+        require(contents(alice.call("GET","/api/files/"+u.at("id").str()+"/download"))=="firstSECOND","Recovered bytes differ");
+    });
+    test("rename before commit recovery",[&]{
+        auto u=init(alice,"recovery","recover.bin");require(chunk(alice,u,"recovery").status==200,"Write failed");
+        fs::rename(root/"uploads"/(u.at("id").str()+".part"),root/"blobs"/u.at("id").str());restart();require(complete(alice,u).status==201,"Finalize recovery failed");
+    });
+    test("origin host and static route guards",[&]{
+        require(alice.call("POST","/api/uploads",Json::object({}),{{"origin","https://example.com"}}).status==403,"Origin guard failed");require(guest.call("GET","/api/health",{},{{"host","evil.invalid"}}).status==403,"Host guard failed");
+        require(guest.call("GET","/../data/filedock.sqlite3").status==401,"Traversal exposed");require(guest.call("GET","/").body.find("<!doctype html>")!=std::string::npos,"UI missing");
+    });
+    test("malformed and ambiguous JSON",[&]{
+        for(auto raw:{"{\"username\":\"alice\",\"username\":\"bob\"}","{\"username\":\"\\ud800\"}","{\"size\":1.5}","{\"a\":01}"})require(guest.call("POST","/api/login",{},{{"content-type","application/json"}},raw).status==400,"Malformed JSON accepted");
+        require(guest.call("POST","/api/login",{},{{"content-type","application/jsonInvalid"}},"{}").status==400,"Media type accepted");
+    });
+    test("stored secrets",[&]{
+        Db db(root/"filedock.sqlite3");auto token=alice.cookie.substr(9);require(db.query("SELECT 1 FROM sessions WHERE token_hash=?",{token}).empty(),"Raw token stored");require(!db.query("SELECT 1 FROM sessions WHERE token_hash=?",{sha256(token)}).empty(),"Token hash missing");
+    });
+    test("authentication rate limiting",[&]{
+        int status=0;for(int i=0;i<31&&status!=429;++i)status=guest.call("POST","/api/login",Json::object({{"username","nobody"},{"password","bad-password"}})).status;
+        require(status==429,"Rate limit missing");
+    });
+    service.reset();std::cout<<"RESULT "<<passed<<"/"<<total<<" service scenarios passed\n";return passed==total?0:1;
+}
