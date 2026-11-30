@@ -349,12 +349,14 @@
         let completed = 0, pending = false;
         try {
           for (const file of snapshot) {
-            const result = await api("/api/trash/" + file.id, {method: "DELETE"});
+            let result;
+            try {result = await api("/api/trash/" + file.id, {method: "DELETE"});}
+            catch (error) {if (error.status === 404) continue; throw error;}
             pending = pending || result.cleanup_pending; ++completed;
           }
         } catch (error) {
           await refresh();
-          throw new Error("已彻底删除 " + completed + " 份；" + error.message + "。其余资料保留，请刷新后检查。");
+          throw new Error("已确认彻底删除 " + completed + " 份；" + error.message + "。请检查刷新后的列表再重试。");
         }
         await refresh();
         toast(pending ? "当前列表已清空，部分磁盘空间将在服务重启后重试清理" : "当前列表中的资料已彻底删除");

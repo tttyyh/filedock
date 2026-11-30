@@ -529,3 +529,30 @@ test("older service capability cannot trigger irreversible legacy deletion", {ti
   assert.equal(deleted, 0, "UI called legacy permanent delete");
   assert.equal(await row(page, "legacy-safe.txt").count(), 1);
 });
+
+test("empty trash can retry after a committed delete response is lost", {timeout: 45000}, async t => {
+  const page = await pageFor(t); await signup(page);
+  for (const name of ["uncertain-one.txt", "uncertain-two.txt"]) {
+    await choose(page, name, Buffer.from(name)); await uploaded(page, name);
+    await row(page, name).getByRole("button", {name: "删除", exact: true}).click();
+    await page.locator("#modal-submit").click();
+    await eventually(async () => await row(page, name).count() === 0, "Trash move not completed");
+  }
+  await page.locator('[data-view="trash"]').click();
+  await eventually(async () => await page.locator("#trash-list .trash-row").count() === 2, "Trash list wrong");
+  let lost = false;
+  await page.route("**/api/trash/*", async route => {
+    if (route.request().method() === "DELETE" && !lost) {
+      lost = true; const response = await route.fetch();
+      assert.equal(response.status(), 200);
+      await route.abort("connectionreset"); return;
+    }
+    await route.continue();
+  });
+  await page.locator("#empty-trash").click(); await page.locator("#modal-submit").click();
+  await eventually(async () => (await page.locator("#modal-error").innerText()).includes("已确认彻底删除 0"), "Ambiguous deletion was falsely reported as confirmed");
+  assert.equal((await json(page, "/api/trash")).files.length, 1);
+  await page.locator("#modal-submit").click();
+  await eventually(async () => !(await page.locator("#modal").isVisible()), "Retry did not complete");
+  assert.equal((await json(page, "/api/trash")).files.length, 0);
+});
