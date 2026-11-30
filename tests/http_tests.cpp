@@ -59,8 +59,8 @@ int main(){
     struct Cleanup{~Cleanup(){WSACleanup();}} cleanup;
     int passed=0,total=0;
     auto test=[&](const char* name,const std::function<void()>& body){
-        ++total;try{body();++passed;std::cout<<"PASS "<<name<<"\n";}
-        catch(const std::exception& e){std::cout<<"FAIL "<<name<<": "<<e.what()<<"\n";}
+        ++total;try{body();++passed;std::cout<<"PASS "<<name<<std::endl;}
+        catch(const std::exception& e){std::cout<<"FAIL "<<name<<": "<<e.what()<<std::endl;}
     };
     auto ok=[](const Request&){return Response(Json::object({{"ok",true}}));};
     test("trickling headers obey total request deadline",[&]{

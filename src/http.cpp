@@ -29,21 +29,28 @@ bool token_char(unsigned char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
         (c >= '0' && c <= '9') || std::string("!#$%&'*+-.^_`|~").find(c) != std::string::npos;
 }
-int receive(SOCKET socket, char* buffer, int size, Clock::time_point deadline) {
-    auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
-    if (left <= 0) throw ApiError(408, "Request deadline exceeded");
-    DWORD timeout = DWORD(left);
-    setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char*>(&timeout), sizeof(timeout));
-    int got = recv(socket, buffer, size, 0);
-    if (Clock::now() >= deadline || (got <= 0 && WSAGetLastError() == WSAETIMEDOUT))
-        throw ApiError(408, "Request deadline exceeded");
-    return got;
+int receive(SOCKET socket, char* buffer, int size, Clock::time_point deadline, const std::atomic<bool>& running) {
+    while (running) {
+        auto left = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
+        if (left <= 0) throw ApiError(408, "Request deadline exceeded");
+        fd_set reads; FD_ZERO(&reads); FD_SET(socket, &reads);
+        timeval wait{0, long(std::min<int64_t>(left, 100000))};
+        int ready = select(0, &reads, nullptr, nullptr, &wait);
+        if (!running) break;
+        if (ready == 0) continue;
+        if (ready == SOCKET_ERROR) throw ApiError(400, "Request connection failed");
+        int got = recv(socket, buffer, size, 0);
+        if (got == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) continue;
+        if (Clock::now() >= deadline) throw ApiError(408, "Request deadline exceeded");
+        return got;
+    }
+    throw ApiError(503, "Service stopping");
 }
-Request read_request(SOCKET socket, Clock::time_point deadline) {
+Request read_request(SOCKET socket, Clock::time_point deadline, const std::atomic<bool>& running) {
     std::string input; char buffer[8192]; size_t end;
     while ((end = input.find("\r\n\r\n")) == std::string::npos) {
         if (input.size() > MAX_HEADERS) throw ApiError(431, "Request headers too large");
-        int got = receive(socket, buffer, sizeof(buffer), deadline);
+        int got = receive(socket, buffer, sizeof(buffer), deadline, running);
         if (got <= 0) throw ApiError(400, "Incomplete request headers");
         input.append(buffer, got);
     }
@@ -79,15 +86,27 @@ Request read_request(SOCKET socket, Clock::time_point deadline) {
     req.body = input.substr(end + 4);
     if (req.body.size() > length) throw ApiError(400, "Body exceeds Content-Length");
     while (req.body.size() < length) {
-        int got = receive(socket, buffer, int(std::min<uint64_t>(sizeof(buffer), length - req.body.size())), deadline);
+        int got = receive(socket, buffer, int(std::min<uint64_t>(sizeof(buffer), length - req.body.size())), deadline, running);
         if (got <= 0) throw ApiError(400, "Incomplete request body");
         req.body.append(buffer, got);
     }
     return req;
 }
-bool send_all(SOCKET socket, const char* data, size_t size) {
-    while (size) { int sent = send(socket, data, int(std::min<size_t>(size, 65536)), 0); if (sent <= 0) return false; data += sent; size -= sent; }
-    return true;
+bool send_all(SOCKET socket, const char* data, size_t size, const std::atomic<bool>& running, Clock::time_point deadline) {
+    while (size && running) {
+        auto left = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
+        if (left <= 0) return false;
+        fd_set writes; FD_ZERO(&writes); FD_SET(socket, &writes);
+        timeval wait{0, long(std::min<int64_t>(left, 100000))};
+        int ready = select(0, nullptr, &writes, nullptr, &wait);
+        if (!running || ready == SOCKET_ERROR) return false;
+        if (ready == 0) continue;
+        int sent = send(socket, data, int(std::min<size_t>(size, 65536)), 0);
+        if (sent == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) continue;
+        if (sent <= 0) return false;
+        data += sent; size -= sent;
+    }
+    return size == 0;
 }
 std::string reason(int status) {
     switch (status) {
@@ -100,7 +119,8 @@ std::string reason(int status) {
     default:return "Internal Server Error";
     }
 }
-void send_response(SOCKET socket, Response res, bool head) {
+void send_response(SOCKET socket, Response res, bool head, const std::atomic<bool>& running) {
+    const auto deadline = Clock::now() + std::chrono::minutes(2);
     res.headers["Connection"] = "close";
     res.headers["X-Content-Type-Options"] = "nosniff";
     res.headers["Referrer-Policy"] = "no-referrer";
@@ -111,8 +131,8 @@ void send_response(SOCKET socket, Response res, bool head) {
     std::string out = "HTTP/1.1 " + std::to_string(res.status) + " " + reason(res.status) + "\r\n";
     for (auto& [k, v] : res.headers) out += k + ": " + v + "\r\n";
     out += "\r\n";
-    if (!send_all(socket, out.data(), out.size()) || head) return;
-    if (res.file.empty()) { send_all(socket, res.body.data(), res.body.size()); return; }
+    if (!send_all(socket, out.data(), out.size(), running, deadline) || head) return;
+    if (res.file.empty()) { send_all(socket, res.body.data(), res.body.size(), running, deadline); return; }
     HANDLE file = static_cast<HANDLE>(res.file_handle.get());
     if (!file || file == INVALID_HANDLE_VALUE) return;
     LARGE_INTEGER offset{}; offset.QuadPart = res.file_offset;
@@ -120,7 +140,7 @@ void send_response(SOCKET socket, Response res, bool head) {
     char buffer[65536]; auto left = res.file_length;
     while (left) {
         DWORD got = 0;
-        if (!ReadFile(file, buffer, DWORD(std::min<uint64_t>(sizeof(buffer), left)), &got, nullptr) || !got || !send_all(socket, buffer, got)) break;
+        if (!ReadFile(file, buffer, DWORD(std::min<uint64_t>(sizeof(buffer), left)), &got, nullptr) || !got || !send_all(socket, buffer, got, running, deadline)) break;
         left -= got;
     }
 }
@@ -206,17 +226,16 @@ bool HttpServer::listen(int port, const std::function<Response(const Request&)>&
                 { std::unique_lock lock(mutex); cv.wait(lock, [&] { return done || !queue.empty(); });
                   if (done) return; pending = queue.front(); queue.pop(); }
                 auto client = pending.socket;
-                DWORD timeout = 15000;
-                setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<char*>(&timeout), sizeof(timeout));
                 bool head = false;
                 try {
-                    auto req = read_request(client, pending.deadline); head = req.method == "HEAD";
-                    send_response(client, handler(req), head);
+                    auto req = read_request(client, pending.deadline, running); head = req.method == "HEAD";
+                    if (!running) throw ApiError(503, "Service stopping");
+                    send_response(client, handler(req), head, running);
                 } catch (const ApiError& e) {
-                    try { send_response(client, Response(Json::object({{"error", e.what()}}), e.status), head); } catch (...) {}
+                    try { send_response(client, Response(Json::object({{"error", e.what()}}), e.status), head, running); } catch (...) {}
                 } catch (const std::exception& e) {
                     std::cerr << "Request failed: " << e.what() << '\n';
-                    try { send_response(client, Response(Json::object({{"error", "服务暂时不可用，请稍后重试"}}), 500), head); } catch (...) {}
+                    try { send_response(client, Response(Json::object({{"error", "服务暂时不可用，请稍后重试"}}), 500), head, running); } catch (...) {}
                 } catch (...) {}
                 close_client(client);
             }
@@ -231,6 +250,11 @@ bool HttpServer::listen(int port, const std::function<Response(const Request&)>&
         fd_set readfds; FD_ZERO(&readfds); FD_SET(listener, &readfds); timeval wait{0, 200000};
         if (select(0, &readfds, nullptr, nullptr, &wait) <= 0) continue;
         auto client = accept(listener, nullptr, nullptr); if (client == INVALID_SOCKET) continue;
+        // Nonblocking I/O plus short select waits makes cancellation independent
+        // of how a Windows provider handles shutdown during a pending recv.
+        u_long nonblocking = 1;
+        if (ioctlsocket(client, FIONBIO, &nonblocking) == SOCKET_ERROR) { closesocket(client); continue; }
+
         bool full;
         { std::lock_guard lock(mutex); full = queue.size() >= 64; if (!full) { clients.insert(client); queue.push({client, Clock::now() + std::chrono::milliseconds(request_timeout_ms)}); } }
         if (full) { closesocket(client); } else cv.notify_one();
