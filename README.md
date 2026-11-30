@@ -30,6 +30,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run.ps1 -Port 8790
 - 批量暂停／继续上传、清除已完成记录，显示当前阶段、速度和预计剩余时间。
 - 完整文件校验在 Worker 中执行；同一页面已算完的文件哈希可在继续时复用。
 - 短暂上传故障自动有限重试；会话失效会清理私有界面和旧账号的延迟响应。
+- 多标签页切换账号时同步清理旧页面；请求还会核对界面账号，防止把文件上传到另一个账号。
+- 注册／登录写入原子提交；慢请求有总时限，关闭服务会中断未完成的网络连接。
 - 暂停上传；刷新页面或重启服务后，重新选择**同一份原文件**继续上传。
 - 每块 SHA-256 校验、整文件 SHA-256 校验；错误内容不能完成归档。
 - 上传请求重复发送时，校验已写入内容并返回现有进度，避免重复追加。
@@ -45,7 +47,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run.ps1 -Port 8790
 - 当前服务端使用 Winsock、Windows CNG 和系统 SQLite，支持 Windows；Linux 移植是后续任务。
 - HTTP 层是学习用途的有限实现：HTTP/1.0、HTTP/1.1、Content-Length、每个响应后关闭连接。不支持请求 Transfer-Encoding、TLS 或 HTTP/2。
 - 文件夹、多端自动同步、回收站、版本历史尚未实现。删除资料前请确认。
-- GitHub Actions 已通过 Windows 构建、23 个业务场景、22 个真实 HTTP 场景、108 组哈希对照和 10 个 Chromium 界面操作场景，包含 390 像素宽度下的操作检查。尚未进行吞吐量与延迟基准测试。具体结果见 [验证记录](docs/VALIDATION.md)。
+- GitHub Actions 已通过 Windows 构建、33 个业务场景、25 个真实 HTTP 场景、4 个网络生命周期场景、108 组哈希对照和 14 个 Chromium 界面操作场景，包含 390 像素宽度下的操作检查。尚未进行吞吐量与延迟基准测试。具体结果见 [验证记录](docs/VALIDATION.md)。
 
 ## 项目结构
 
@@ -61,6 +63,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run.ps1 -Port 8790
 | `tests/browser.test.cjs` | 真正操作 Chromium 页面、文件选择和下载的验收测试 |
 | `tests/service_tests.cpp` | 直接调用真实业务处理器，使用真实数据库和文件 |
 | `tests/integration.py` | 独立启动服务的真实 HTTP 集成测试 |
+| `tests/http_tests.cpp` | 慢请求总时限、排队期限、网络连接退出 |
 | `tests/hash.test.js` | 与 Node.js 标准库对比浏览器流式 SHA-256 |
 | `scripts/` | Windows 构建、启动和测试脚本 |
 
@@ -97,5 +100,6 @@ HTTP 和浏览器测试在独立临时目录中运行，不使用个人 `data`�
 - [GitHub / Gitee 发布步骤](docs/PUBLISHING.md)
 - [验证结果与限制](docs/VALIDATION.md)
 - [需求与操作便利性评估](docs/USABILITY_REVIEW.md)
+- [功能完整性与极端情况评估](docs/RELIABILITY_REVIEW.md)
 
 项目初版使用 AI 辅助编写。用于求职前，请完成实际运行、核心代码阅读、独立修改和结果验证，并在简历中准确说明自己的工作。

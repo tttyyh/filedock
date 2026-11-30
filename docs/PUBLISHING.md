@@ -8,7 +8,7 @@
 
 ## 本项目的准备
 
-代码、README、接口、架构、学习说明和测试放在同一目录。.gitignore 排除运行数据、SQLite、构建产物、日志和环境文件。GitHub Actions 已通过 Windows 构建、23 个业务场景、22 个真实 HTTP 场景、108 组哈希对照与 10 个 Chromium 界面场景。完整记录见 [验证结果](VALIDATION.md)。
+代码、README、接口、架构、学习说明和测试放在同一目录。.gitignore 排除运行数据、SQLite、构建产物、日志和环境文件。GitHub Actions 已通过 Windows 构建、33 个业务场景、25 个真实 HTTP 场景、4 个网络生命周期场景、108 组哈希对照与 14 个 Chromium 界面场景。完整记录见 [验证结果](VALIDATION.md)。
 
 项目主仓库：https://github.com/tttyyh/filedock 。下面保留首次发布和后续同步的操作参考。
 
